@@ -1,13 +1,115 @@
-name: C200 Build 274 with TUN
-'on': workflow_dispatch
+name: C200 Auto - Argon iStore AdGuard Tailscale ttyd
+'on':
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/c200.yml']
+  schedule:
+    - cron: '17,47 * * * *'
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: c200-auto
+  cancel-in-progress: false
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.resolve.outputs.build }}
+      key: ${{ steps.resolve.outputs.key }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      port: ${{ steps.resolve.outputs.port }}
+      argon: ${{ steps.resolve.outputs.argon }}
+      store: ${{ steps.resolve.outputs.store }}
+    steps:
+      - id: resolve
+        name: Resolve stable C-200 and Argon releases and iStore main
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os, hashlib, re, json, urllib.request
+          env = os.environ
+          def get(path):
+              req = urllib.request.Request('https://api.github.com/repos/' + path,
+                  headers={'Authorization': 'Bearer ' + env['GH_TOKEN'], 'Accept': 'application/vnd.github+json'})
+              with urllib.request.urlopen(req, timeout=25) as response:
+                  return json.load(response)
+          def commit(repo, ref):
+              sha = get(repo + '/commits/' + ref)['sha']
+              if not re.fullmatch('[0-9a-f]{40}', sha):
+                  raise ValueError('Invalid commit')
+              return sha
+          releases = []
+          for page in range(1, 11):
+              batch = get(f'WiFiGUY512/openwrt-arista-installer/releases?per_page=100&page={page}')
+              releases.extend(batch)
+              if len(batch) < 100:
+                  break
+          image = 'openwrt-qualcommax-ipq60xx-arista_c-200-squashfs-sysupgrade.bin'
+          candidates = [r for r in releases if not r['draft'] and not r['prerelease']
+                        and {image, 'SHA256SUMS'} <= {a['name'] for a in r['assets']}]
+          if not candidates:
+              raise ValueError('No stable C-200 release with checksums')
+          tag = max(candidates, key=lambda r: r['published_at'] or r['created_at'])['tag_name']
+          m = re.fullmatch(r'v[0-9.]+-([0-9]+)-g([0-9a-f]{7,40})', tag)
+          if not m:
+              raise ValueError('Unexpected Arista release tag format')
+          port = commit('WiFiGUY512/openwrt-arista', m[2])
+          if not port.startswith(m[2]):
+              raise ValueError('Arista commit mismatch')
+          theme = 'jerrykuku/luci-theme-argon'
+          version = get(theme + '/releases/latest')['tag_name']
+          if not re.fullmatch('[a-zA-Z0-9._-]+', version):
+              raise ValueError('Unexpected Argon tag')
+          argon = commit(theme, version)
+          store = commit('istoreos/istore', 'main')
+          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:recipe1'.encode()).hexdigest()[:16]
+          key = f'C200-{m[1]}-{digest}'
+          def exists(name):
+              data = get(env['GITHUB_REPOSITORY'] + '/actions/artifacts?per_page=100&name=' + name)
+              return any(a['name'] == name and not a['expired'] and
+                         (a.get('workflow_run') or {}).get('head_branch') == 'main' for a in data['artifacts'])
+          reason = 'Build'
+          if env['GITHUB_EVENT_NAME'] == 'schedule':
+              if exists(key):
+                  reason = 'Already built'
+              elif exists('attempt-' + key):
+                  reason = 'Retry cooldown'
+          with open(env['GITHUB_OUTPUT'], 'a') as f:
+              for k, v in dict(key=key, tag=tag, port=port, argon=argon, store=store,
+                               build='yes' if reason == 'Build' else 'no').items():
+                  print(f'{k}={v}', file=f)
+          summary = f'### {reason} — {key}\n\n- Arista {tag} {port}\n- Argon {version} {argon}\n- iStore {store}\n'
+          with open(env['GITHUB_STEP_SUMMARY'], 'a') as f:
+              print(summary, file=f)
+          with open('attempt.txt', 'w') as f:
+              print(summary, file=f)
+      - uses: actions/upload-artifact@v7
+        if: steps.resolve.outputs.build == 'yes'
+        with:
+          name: attempt-${{ steps.resolve.outputs.key }}
+          path: attempt.txt
+          retention-days: 1
   firmware:
+    needs: check
+    if: needs.check.outputs.build == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
-      PORT_COMMIT: 611f42c8c6880db5268c97c7923a9eeb107a756c
+      PORT_COMMIT: ${{ needs.check.outputs.port }}
+      ARGON_REV: ${{ needs.check.outputs.argon }}
+      STORE_REV: ${{ needs.check.outputs.store }}
+      PORT_TAG: ${{ needs.check.outputs.tag }}
+      REQUIRED: >-
+        kmod-tun luci-base luci-theme-bootstrap luci-theme-argon
+        luci-i18n-base-zh-cn luci-i18n-argon-config-zh-cn
+        luci-compat luci-app-store taskd luci-lib-taskd luci-lib-xterm
+        adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn
+        tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn
+        ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn
     steps:
       - name: Prepare temporary runner
         run: |
@@ -18,7 +120,7 @@ jobs:
           df -h .
           sudo apt-get update
           sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev python3 python3-setuptools python3-pyelftools python3-venv rsync swig unzip zlib1g-dev file wget curl ca-certificates patch diffutils time xsltproc libelf-dev libzstd-dev zstd bzip2 xz-utils jq cpio squashfs-tools
-      - name: Select the C-200 port and TUN
+      - name: Prepare C-200 packages
         run: |
           set -euo pipefail
           git clone https://github.com/WiFiGUY512/openwrt-arista.git port
@@ -27,11 +129,38 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PORT_COMMIT"
           seed=main/config/ipq60xx.seed
           grep -qx CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_arista_c-200=y "$seed"
-          # Save runner time by only building selected modules.
-          sed -i '/^CONFIG_ALL_KMODS=/d; /^CONFIG_PACKAGE_kmod-tun=/d' "$seed"
-          printf '\n# CONFIG_ALL_KMODS is not set\nCONFIG_PACKAGE_kmod-tun=y\n' >> "$seed"
-          sed -i '/^make defconfig >\/dev\/null$/a grep -qx CONFIG_PACKAGE_kmod-tun=y .config || exit 1' main/build-main.sh
-          grep -Fq 'grep -qx CONFIG_PACKAGE_kmod-tun=y .config' main/build-main.sh
+          sed -i '/^CONFIG_ALL_KMODS=/d' "$seed"
+          printf '\n# CONFIG_ALL_KMODS is not set\nCONFIG_LUCI_LANG_zh_Hans=y\n' >> "$seed"
+          for p in $REQUIRED; do echo "CONFIG_PACKAGE_$p=y" >> "$seed"; done
+          python3 - <<'PATCH'
+          from pathlib import Path
+          script = Path('main/build-main.sh')
+          s = script.read_text()
+          def before(marker, body):
+              global s
+              assert s.count(marker) == 1, marker
+              s = s.replace(marker, body + '\n' + marker)
+          before('./scripts/feeds update -a', r'''echo "src-git istore https://github.com/istoreos/istore.git^${STORE_REV}" >> feeds.conf''')
+          before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
+          ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
+          ./scripts/feeds install luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
+          git clone https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
+          git -C package/luci-theme-argon checkout --detach "$ARGON_REV"
+          test "$(git -C package/luci-theme-argon rev-parse HEAD)" = "$ARGON_REV"
+          # Only change the shipped ttyd default. Restored settings take precedence.
+          cfg=feeds/packages/utils/ttyd/files/ttyd.config
+          grep -qx 'config ttyd' "$cfg"
+          sed -i '/^config ttyd$/a\    option enable 0' "$cfg"
+          grep -q 'option enable 0' "$cfg"
+          ''')
+          before('O=bin/targets/$TARGET/$PROFILE', r'''missing=0
+          for p in $REQUIRED; do
+              grep -Fxq "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Missing package selection: $p"; missing=1; }
+          done
+          test "$missing" = 0''')
+          script.write_text(s)
+          PATCH
+          bash -n main/build-main.sh
           git diff
       - name: Compile OpenWrt
         run: |
@@ -52,25 +181,29 @@ jobs:
           files=("$base"*.manifest)
           test "${#files[@]}" -eq 1
           manifest=${files[0]}
-          grep -E '^kmod-tun[[:space:]]' "$manifest"
-          grep -E '^luci-base[[:space:]]' "$manifest"
+          for p in $REQUIRED; do
+            awk -v p="$p" '$1==p {print; found=1} END {exit !found}' "$manifest" || { echo "::error::Not in C-200 manifest: $p"; exit 1; }
+          done
           mkdir "$root/result"
           cp "$image" "$manifest" "$root/result/"
           cd "$root/result"
-          echo "$PORT_COMMIT" > source.txt
+          printf "Arista %s\nArgon %s\niStore %s\n" "$PORT_COMMIT" "$ARGON_REV" "$STORE_REV" > source.txt
           cp "$root/port/main/config/ipq60xx.seed" .
+          echo "$PORT_TAG" >> source.txt
+          cp "$root/port/main/openwrt.lock" .
           sha256sum "$image" | tee SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
-          name: C200-274-TUN
+          name: ${{ needs.check.outputs.key }}
           path: result/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
       - name: Show build errors
         if: failure()
         run: |
           df -h .
           grep -Ei 'error:|failed to build|no space left' openwrt/build-ipq60xx.log | tail -40 || true
           tail -80 openwrt/build-ipq60xx.log || true
+
