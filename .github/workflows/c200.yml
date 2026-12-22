@@ -66,7 +66,7 @@ jobs:
               raise ValueError('Unexpected Argon tag')
           argon = commit(theme, version)
           store = commit('istoreos/istore', 'main')
-          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:recipe2'.encode()).hexdigest()[:16]
+          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:recipe3'.encode()).hexdigest()[:16]
           key = f'C200-{m[1]}-{digest}'
           def exists(name):
               data = get(env['GITHUB_REPOSITORY'] + '/actions/artifacts?per_page=100&name=' + name)
@@ -131,7 +131,8 @@ jobs:
           grep -qx CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_arista_c-200=y "$seed"
           sed -i '/^CONFIG_ALL_KMODS=/d' "$seed"
           printf '\n# CONFIG_ALL_KMODS is not set\nCONFIG_LUCI_LANG_zh_Hans=y\n' >> "$seed"
-          for p in curl tar libuci-lua mount-utils $REQUIRED; do echo "CONFIG_PACKAGE_$p=y" >> "$seed"; done
+          # GNU tar defaults to XZ support. Enable the target-side xz-utils menu and binary.
+          for p in curl xz-utils xz tar libuci-lua mount-utils $REQUIRED; do echo "CONFIG_PACKAGE_$p=y" >> "$seed"; done
           python3 - <<'PATCH'
           from pathlib import Path
           script = Path('main/build-main.sh')
@@ -143,7 +144,7 @@ jobs:
           before('./scripts/feeds update -a', r'''echo "src-git istore https://github.com/istoreos/istore.git^${STORE_REV}" >> feeds.conf''')
           before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
           ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
-          ./scripts/feeds install tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
+          ./scripts/feeds install xz tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
           git clone https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           git -C package/luci-theme-argon checkout --detach "$ARGON_REV"
           test "$(git -C package/luci-theme-argon rev-parse HEAD)" = "$ARGON_REV"
@@ -159,12 +160,13 @@ jobs:
               echo CONFIG_PACKAGE_luci-app-store=y >> .config
               make defconfig
           fi
+          grep -E '^CONFIG_PACKAGE_(luci-app-store|tar|TAR_XZ|xz-utils|xz|kmod-tun)=y' .config || true
           missing=0
           for p in $REQUIRED; do
               grep -Fxq "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Missing package selection: $p"; missing=1; }
           done
           if [ "$missing" != 0 ]; then
-              grep -E 'PACKAGE_(luci-app-store|curl|tar|libuci-lua|mount-utils|luci-lib-taskd)(=| )' .config || true
+              grep -E 'PACKAGE_(luci-app-store|curl|tar|TAR_XZ|xz-utils|xz|libuci-lua|mount-utils|luci-lib-taskd)(=| )' .config || true
               grep -A20 'config PACKAGE_luci-app-store$' tmp/.config-package.in || true
               exit 1
           fi''')
@@ -214,5 +216,6 @@ jobs:
         if: failure()
         run: |
           df -h .
+          test -f openwrt/build-ipq60xx.log || exit 0
           grep -Ei 'error:|failed to build|no space left' openwrt/build-ipq60xx.log | tail -40 || true
           tail -80 openwrt/build-ipq60xx.log || true
