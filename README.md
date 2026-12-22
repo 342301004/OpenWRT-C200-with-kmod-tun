@@ -6,12 +6,12 @@
 
 > 仅适用于已运行兼容 OpenWrt 的 C-200。此仓库只输出系统升级镜像，不提供从原厂系统首次安装的镜像。工作流不会自动刷写设备。
 
-## 用 iPhone 下载固件
+## 下载固件
 
 1. 登录 GitHub，打开上方的「查看构建与下载固件」。
 2. 选择最近一次 **`firmware` 任务成功** 的运行记录。只有 `check` 成功、`firmware` 显示跳过的记录没有新固件。
 3. 在运行摘要底部找到 **Artifacts**，下载名称以 `C200-` 开头的压缩包。`attempt-` 开头的文件只记录构建尝试。
-4. 在 iPhone「文件」App 中轻点 ZIP 解压。确认升级文件名为 `openwrt-qualcommax-ipq60xx-arista_c-200-squashfs-sysupgrade.bin`。
+4. 解压下载的 ZIP 文件。确认升级文件名为 `openwrt-qualcommax-ipq60xx-arista_c-200-squashfs-sysupgrade.bin`。
 
 ## 固件包含什么
 
