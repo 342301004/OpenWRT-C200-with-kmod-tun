@@ -9,7 +9,7 @@ install -m644 "$src/view.js" "$dst/www/luci-static/resources/view/system/c200ota
 echo "$2 $3" > "$dst/usr/share/c200-ota/version"
 if [ -s "$4" ]; then install -m644 "$4" "$dst/usr/share/c200-ota/public.pem"; fi
 cat > "$dst/usr/share/luci/menu.d/c200ota.json" <<'JSON'
-{"admin/system/c200ota":{"title":"C-200 在线升级","order":72,"action":{"type":"view","path":"system/c200ota"},"depends":{"acl":["c200ota"]}}}
+{"admin/system/c200ota":{"title":"C-200 OTA","order":72,"action":{"type":"view","path":"system/c200ota"},"depends":{"acl":["c200ota"]}}}
 JSON
 cat > "$dst/usr/share/rpcd/acl.d/c200ota.json" <<'JSON'
 {"c200ota":{"description":"C-200 OTA","read":{"ubus":{"c200ota":["status"]}},"write":{"ubus":{"c200ota":["check","prepare","apply","auto","manual"]}}}}
@@ -25,3 +25,13 @@ grep -Fq '/usr/sbin/c200-ota daily' /etc/crontabs/root || echo '17 4 * * * /usr/
 exit 0
 CRON
 chmod 755 "$dst/etc/uci-defaults/95-c200ota"
+
+cat > "$dst/etc/uci-defaults/zz-c200-language" <<'LANGUAGE'
+# Keep explicit language choices when restoring a configuration.
+[ -f /etc/config/luci ] || exit 1
+case "$(uci -q get luci.main.lang)" in
+    ''|auto) uci set luci.main.lang='en' || exit 1 ;;
+esac
+exit 0
+LANGUAGE
+chmod 755 "$dst/etc/uci-defaults/zz-c200-language"
