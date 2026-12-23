@@ -12,6 +12,8 @@ permissions:
 concurrency:
   group: c200-auto
   cancel-in-progress: false
+env:
+  IMAGE_BASE: openwrt-qualcommax-ipq60xx-arista_c-200
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -62,7 +64,7 @@ jobs:
               releases.extend(batch)
               if len(batch) < 100:
                   break
-          image = 'openwrt-qualcommax-ipq60xx-arista_c-200-squashfs-sysupgrade.bin'
+          image = env['IMAGE_BASE'] + '-squashfs-sysupgrade.bin'
           candidates = [r for r in releases if not r['draft'] and not r['prerelease']
                         and {image, 'SHA256SUMS'} <= {a['name'] for a in r['assets']}]
           if not candidates:
@@ -81,7 +83,7 @@ jobs:
           argon = commit(theme, version)
           store = commit('istoreos/istore', 'main')
           pub = env['PUBLIC_KEY']
-          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:{pub}:recipe5'.encode()).hexdigest()[:16]
+          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:{pub}:recipe6'.encode()).hexdigest()[:16]
           key = f'C200-{m[1]}-{digest}'
           def exists(name):
               data = get(env['GITHUB_REPOSITORY'] + '/actions/artifacts?per_page=100&name=' + name)
@@ -151,7 +153,7 @@ jobs:
           sed -i '/^CONFIG_ALL_KMODS=/d' "$seed"
           printf '\n# CONFIG_ALL_KMODS is not set\nCONFIG_LUCI_LANG_zh_Hans=y\n' >> "$seed"
           # GNU tar defaults to XZ support. Enable the target-side xz-utils menu and binary.
-          for p in curl xz-utils xz tar libuci-lua mount-utils $REQUIRED; do echo "CONFIG_PACKAGE_$p=y" >> "$seed"; done
+          for p in xz-utils xz tar libuci-lua mount-utils $REQUIRED; do echo "CONFIG_PACKAGE_$p=y" >> "$seed"; done
           python3 - <<'PATCH'
           from pathlib import Path
           script = Path('main/build-main.sh')
@@ -190,7 +192,6 @@ jobs:
               echo CONFIG_PACKAGE_luci-app-store=y >> .config
               make defconfig
           fi
-          grep -E '^CONFIG_PACKAGE_(luci-app-store|tar|TAR_XZ|xz-utils|xz|kmod-tun)=y' .config || true
           missing=0
           for p in $REQUIRED; do
               grep -Fxq "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Missing package selection: $p"; missing=1; }
@@ -203,7 +204,6 @@ jobs:
           script.write_text(s)
           PATCH
           bash -n main/build-main.sh
-          git diff
       - name: Compile OpenWrt
         env:
           PUBLIC_KEY: ${{ needs.check.outputs.pub }}
@@ -221,15 +221,10 @@ jobs:
           set -euo pipefail
           root="$PWD"
           cd openwrt/bin/targets/qualcommax/ipq60xx
-          base=openwrt-qualcommax-ipq60xx-arista_c-200
+          image="$IMAGE_BASE-squashfs-sysupgrade.bin"
           shopt -s nullglob
-          ls -lh
           images=(*-arista_c-200-squashfs-sysupgrade.bin)
-          if (( ${#images[@]} != 1 )) || [ ! -s "${images[0]}" ]; then
-            echo "::error::Expected one nonempty C-200 squashfs sysupgrade image"
-            exit 1
-          fi
-          image=${images[0]}
+          (( ${#images[@]} == 1 )) && test -s "$image" || { echo "::error::Expected only $image"; exit 1; }
           manifest="$root/openwrt/c200-rootfs.manifest"
           if [ ! -s "$manifest" ]; then
             echo "::error::No C-200 rootfs manifest captured"
@@ -241,15 +236,12 @@ jobs:
           mkdir "$root/result"
           test -x "$root/openwrt/files/usr/sbin/c200-ota"
           cp "$image" "$root/result/"
-          cp "$manifest" "$root/result/$base.manifest"
+          cp "$manifest" "$root/result/$IMAGE_BASE.manifest"
           cd "$root/result"
-          printf "Arista %s\nArgon %s\niStore %s\n" "$PORT_COMMIT" "$ARGON_REV" "$STORE_REV" > source.txt
+          printf "Arista %s %s\nArgon %s\niStore %s\n" "$PORT_TAG" "$PORT_COMMIT" "$ARGON_REV" "$STORE_REV" > source.txt
           cp "$root/port/main/config/ipq60xx.seed" .
-          echo "$PORT_TAG" >> source.txt
           cp "$root/port/main/openwrt.lock" .
-          sha256sum "$image" | tee SHA256SUMS
-          sha256sum -c SHA256SUMS
-          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$image" | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ needs.check.outputs.key }}
@@ -287,10 +279,11 @@ jobs:
         run: |
           set -euo pipefail
           cd result
-          image=openwrt-qualcommax-ipq60xx-arista_c-200-squashfs-sysupgrade.bin
+          image="$IMAGE_BASE-squashfs-sysupgrade.bin"
           test -s "$image"
-          hash=$(sha256sum "$image" | cut -d' ' -f1)
-          echo "$hash  $image" > SHA256SUMS
+          read -r hash filename < SHA256SUMS
+          test "$filename" = "$image"
+          sha256sum -c SHA256SUMS
           echo "arista,c-200 $(cut -d- -f2 <<< "$BUILD_KEY") $GITHUB_RUN_ID $hash" > ota.txt
           printf '%s' "$PUBLIC_KEY" | base64 -d > public.pem
           printf '%s\n' "$KEY" | tr -d '\r' | openssl dgst -sha256 -sign /dev/stdin -out ota.sig ota.txt
@@ -303,5 +296,5 @@ jobs:
           cd result
           gh release create "c200-$GITHUB_RUN_ID" --target "$GITHUB_SHA" --latest \
             --title "$BUILD_KEY · $GITHUB_RUN_ID" --notes-file source.txt \
-            openwrt-qualcommax-ipq60xx-arista_c-200-squashfs-sysupgrade.bin \
-            openwrt-qualcommax-ipq60xx-arista_c-200.manifest SHA256SUMS ota.txt ota.sig public.pem source.txt
+            "$IMAGE_BASE-squashfs-sysupgrade.bin" \
+            "$IMAGE_BASE.manifest" SHA256SUMS ota.txt ota.sig public.pem source.txt

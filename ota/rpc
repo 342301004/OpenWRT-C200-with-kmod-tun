@@ -23,11 +23,12 @@ call)
         /usr/share/c200-ota/schedule set "$time" >/dev/null 2>&1 || exit 1
         echo '{}'
         exit 0;;
-    check|prepare|auto|manual) run=0;;
+    check|prepare|auto|manual) set -- "$2";;
     apply) run=$(jsonfilter -s "$input" -e '@.run')
-        case "$run" in ''|*[!0-9]*) exit 1;; esac;;
+        case "$run" in ''|*[!0-9]*) exit 1;; esac
+        set -- apply "$run";;
     *) exit 1;;
     esac
-    start-stop-daemon -S -b -x /usr/sbin/c200-ota -- "$2" "$run" </dev/null >/dev/null 2>&1 || exit 1
+    start-stop-daemon -S -b -x /usr/sbin/c200-ota -- "$@" </dev/null >/dev/null 2>&1 || exit 1
     echo '{}';;
 esac

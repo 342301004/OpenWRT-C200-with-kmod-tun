@@ -83,7 +83,7 @@ return view.extend({
                 save.disabled = busy;
                 if (!dirty && document.activeElement !== time) time.value = s.time;
                 info.textContent = tr('Current firmware  ', '当前固件  ') + s.current;
-                status.textContent = s.signed ? localize(s.message) : tr('No verification key. Install a signed OTA release manually.', '缺少公钥，请先手动安装已签名的 OTA 固件。');
+                status.textContent = s.signed ? localize(s.message) : localize('未内置验证公钥，请手动安装已签名版本');
                 policy.textContent = (s.mode === 'auto'
                     ? tr('Check and install automatically at %s daily (device time).', '每天 %s 检查并自动安装（设备本地时间）')
                     : tr('Check daily at %s (device time). Installation requires confirmation.', '每天 %s 检查，手动确认安装（设备本地时间）')
