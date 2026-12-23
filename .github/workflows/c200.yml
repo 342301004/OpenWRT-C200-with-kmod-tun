@@ -66,7 +66,7 @@ jobs:
               raise ValueError('Unexpected Argon tag')
           argon = commit(theme, version)
           store = commit('istoreos/istore', 'main')
-          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:recipe3'.encode()).hexdigest()[:16]
+          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:recipe4'.encode()).hexdigest()[:16]
           key = f'C200-{m[1]}-{digest}'
           def exists(name):
               data = get(env['GITHUB_REPOSITORY'] + '/actions/artifacts?per_page=100&name=' + name)
@@ -148,6 +148,17 @@ jobs:
           git clone https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           git -C package/luci-theme-argon checkout --detach "$ARGON_REV"
           test "$(git -C package/luci-theme-argon rev-parse HEAD)" = "$ARGON_REV"
+          # Record the exact per-device package list before OpenWrt strips package metadata.
+          python3 - <<'CAPTURE'
+          from pathlib import Path
+          mk = Path("include/image.mk")
+          data = mk.read_text()
+          anchor = "\t$(call package_manifest,$(mkfs_cur_target_dir),1) > $(mkfs_cur_target_dir).manifest"
+          if data.count(anchor) != 1:
+              raise SystemExit("Unexpected per-device manifest recipe in include/image.mk")
+          copy = '\t@if [ -n "$(ROOTFS_ID/arista_c-200)" ] && [ "$*" = "$(ROOTFS_ID/arista_c-200)" ]; then cp "$(mkfs_cur_target_dir).manifest" "$(TOPDIR)/c200-rootfs.manifest"; fi'
+          mk.write_text(data.replace(anchor, anchor + "\n" + copy))
+          CAPTURE
           # Only change the shipped ttyd default. Restored settings take precedence.
           cfg=feeds/packages/utils/ttyd/files/ttyd.config
           grep -qx 'config ttyd' "$cfg"
@@ -187,17 +198,25 @@ jobs:
           root="$PWD"
           cd openwrt/bin/targets/qualcommax/ipq60xx
           base=openwrt-qualcommax-ipq60xx-arista_c-200
-          image=$base-squashfs-sysupgrade.bin
-          test -s "$image"
           shopt -s nullglob
-          files=("$base"*.manifest)
-          test "${#files[@]}" -eq 1
-          manifest=${files[0]}
+          ls -lh
+          images=(*-arista_c-200-squashfs-sysupgrade.bin)
+          if (( ${#images[@]} != 1 )) || [ ! -s "${images[0]}" ]; then
+            echo "::error::Expected one nonempty C-200 squashfs sysupgrade image"
+            exit 1
+          fi
+          image=${images[0]}
+          manifest="$root/openwrt/c200-rootfs.manifest"
+          if [ ! -s "$manifest" ]; then
+            echo "::error::No C-200 rootfs manifest captured"
+            exit 1
+          fi
           for p in $REQUIRED; do
             awk -v p="$p" '$1==p {print; found=1} END {exit !found}' "$manifest" || { echo "::error::Not in C-200 manifest: $p"; exit 1; }
           done
           mkdir "$root/result"
-          cp "$image" "$manifest" "$root/result/"
+          cp "$image" "$root/result/"
+          cp "$manifest" "$root/result/$base.manifest"
           cd "$root/result"
           printf "Arista %s\nArgon %s\niStore %s\n" "$PORT_COMMIT" "$ARGON_REV" "$STORE_REV" > source.txt
           cp "$root/port/main/config/ipq60xx.seed" .
