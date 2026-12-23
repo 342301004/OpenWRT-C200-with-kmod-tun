@@ -5,7 +5,7 @@
 'require poll';
 
 function api(method) {
-    return rpc.declare({object: 'c200ota', method: method, params: method === 'apply' ? ['run'] : [], reject: true});
+    return rpc.declare({object: 'c200ota', method: method, params: method === 'apply' ? ['run'] : method === 'schedule' ? ['time'] : [], reject: true});
 }
 const chinese = /^zh/i.test(document.documentElement.lang || L.env.lang || '');
 const tr = (en, zh) => chinese ? zh : en;
@@ -46,11 +46,48 @@ return view.extend({
     render: function() {
         const base = 'https://github.com/342301004/OpenWRT-C200-with-kmod-tun/releases';
         const info = E('p'), status = E('p'), policy = E('p'), buttons = E('div');
+        const time = E('input', {type: 'time', id: 'ota-time', step: '60', required: 'required'});
+        const save = E('button', {type: 'button', class: 'btn cbi-button cbi-button-action'},
+            tr('Save time', '保存时间'));
+        const feedback = E('span', {role: 'status'});
+        const schedule = E('p', {}, [
+            E('label', {for: 'ota-time'}, tr('Daily check time', '每日检查时间')), ' ', time, ' ', save, ' ', feedback
+        ]);
+        let dirty = false, saving = false, busy = false, generation = 0;
+        time.oninput = function() {
+            dirty = true;
+            feedback.textContent = '';
+        };
+        save.onclick = function() {
+            if (saving || busy || !time.reportValidity()) return;
+            saving = time.disabled = save.disabled = true;
+            generation++;
+            feedback.textContent = tr('Saving…', '保存中…');
+            return api('schedule')(time.value).then(function() {
+                dirty = false;
+                feedback.textContent = tr('Saved', '已保存');
+            }, function() {
+                feedback.textContent = tr('Could not save. Try again.', '保存失败，请重试。');
+            }).finally(function() {
+                generation++;
+                saving = time.disabled = false;
+                save.disabled = busy;
+                return update();
+            });
+        };
         function update() {
+            const request = generation;
             return api('status')().then(function(s) {
+                if (request !== generation || saving) return;
+                busy = !!s.busy;
+                save.disabled = busy;
+                if (!dirty && document.activeElement !== time) time.value = s.time;
                 info.textContent = tr('Current firmware  ', '当前固件  ') + s.current;
                 status.textContent = s.signed ? localize(s.message) : tr('No verification key. Install a signed OTA release manually.', '缺少公钥，请先手动安装已签名的 OTA 固件。');
-                policy.textContent = s.mode === 'auto' ? tr('Check and install automatically at 04:30 daily (device time).', '每天 04:30 检查并自动安装（设备本地时间）') : tr('Check daily at 04:30 (device time). Installation requires confirmation.', '每天 04:30 检查，手动确认安装（设备本地时间）');
+                policy.textContent = (s.mode === 'auto'
+                    ? tr('Check and install automatically at %s daily (device time).', '每天 %s 检查并自动安装（设备本地时间）')
+                    : tr('Check daily at %s (device time). Installation requires confirmation.', '每天 %s 检查，手动确认安装（设备本地时间）')
+                ).replace('%s', s.time);
                 buttons.replaceChildren();
                 function button(label, action, warning) {
                     const b = E('button', {class: 'btn cbi-button cbi-button-action', style: 'margin:0.25em'}, label);
@@ -67,13 +104,13 @@ return view.extend({
                 button(tr('Download and verify', '下载并校验'), 'prepare');
                 if (s.ready) button(tr('Upgrade and keep settings', '保留配置并升级'), 'apply', tr('Install version ', '确认安装版本 ') + s.ready + tr('? The device will restart. Save a separate backup first and keep the device powered on.', '？设备将重启。请先下载独立备份，升级期间不要断电。'));
                 if (s.mode === 'auto') button(tr('Require manual confirmation', '改为手动确认'), 'manual');
-                else button(tr('Enable automatic installation', '启用自动安装'), 'auto', tr('New signed releases will install automatically during the daily check. The device will restart and interrupt network access. There is no automatic rollback. Continue?', '今后凌晨有已签名新版时将自动刷写并重启，网络会中断。没有自动回滚，确认启用？'));
+                else button(tr('Enable automatic installation', '启用自动安装'), 'auto', tr('New signed releases will install automatically during the daily check. The device will restart and interrupt network access. There is no automatic rollback. Continue?', '今后定时检查发现已签名新版时将自动刷写并重启，网络会中断。没有自动回滚，确认启用？'));
             });
         }
         poll.add(update, 5);
         return update().then(function() {
             return E('div', {}, [
-                E('h2', {}, tr('C-200 OTA', 'C-200 在线升级')), info, policy, E('strong', {}, tr('Update status', '更新状态')), status, buttons,
+                E('h2', {}, tr('C-200 OTA', 'C-200 在线升级')), info, policy, schedule, E('strong', {}, tr('Update status', '更新状态')), status, buttons,
                 E('p', {}, tr('OTA upgrades keep settings. Keep a separate backup off the device.', '仅支持保留配置升级。设备内备份不能替代离线备份。')),
                 E('a', {href: L.url('admin/system/flash')}, tr('Back up settings / Flash manually', '备份配置 / 手动刷写')), ' · ',
                 E('a', {href: base, target: '_blank', rel: 'noopener noreferrer'}, tr('Release notes and previous firmware', '更新记录与历史固件'))

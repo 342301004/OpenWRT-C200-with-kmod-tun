@@ -25,6 +25,6 @@ Set a strong administrator password before enabling remote access. LuCI uses Eng
 
 Open **System → C-200 OTA**. OTA requires an embedded verification key. If the page reports a missing key, install a trusted signed release manually using the steps above.
 
-The device checks for updates daily at **04:30 local time**. Installation requires confirmation by default. To update now, select **Check for updates → Download and verify → Upgrade and keep settings**.
+The default daily check runs at **00:00 (midnight)** in the device’s local time zone. Choose **Daily check time** and select **Save time** to change it. The new schedule takes effect immediately and survives reboots and upgrades that keep settings. Changing the time leaves the installation mode unchanged. Installation requires confirmation by default. To update now, select **Check for updates → Download and verify → Upgrade and keep settings**.
 
 Automatic installation is optional. It restarts the device when a verified update is installed and briefly interrupts network access. OTA preserves settings and has **no automatic rollback**. Keep an offline backup even if the device has a local copy at `/etc/c200-ota-backup.tgz`.
