@@ -128,7 +128,7 @@ jobs:
         tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn
         ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, supports SHA-256 repositories
         with:
           persist-credentials: false
           path: recipe
