@@ -19,7 +19,9 @@ printf '%s\n' /etc/c200-ota-backup.tgz /etc/config/c200ota > "$dst/lib/upgrade/k
 cat > "$dst/etc/uci-defaults/95-c200ota" <<'CRON'
 mkdir -p /etc/crontabs
 touch /etc/crontabs/root
-grep -Fq '/usr/sbin/c200-ota daily' /etc/crontabs/root || echo '17 4 * * * /usr/sbin/c200-ota daily' >> /etc/crontabs/root
+# Replace the previous schedule restored by sysupgrade and remove duplicate entries.
+sed -i '\@^[[:space:]]*\(17\|30\) 4 \* \* \* /usr/sbin/c200-ota daily[[:space:]]*$@d' /etc/crontabs/root || exit 1
+echo '30 4 * * * /usr/sbin/c200-ota daily' >> /etc/crontabs/root || exit 1
 /etc/init.d/cron enable
 /etc/init.d/cron restart
 exit 0

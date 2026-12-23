@@ -50,7 +50,7 @@ return view.extend({
             return api('status')().then(function(s) {
                 info.textContent = tr('Current firmware  ', '当前固件  ') + s.current;
                 status.textContent = s.signed ? localize(s.message) : tr('No verification key. Install a signed OTA release manually.', '缺少公钥，请先手动安装已签名的 OTA 固件。');
-                policy.textContent = s.mode === 'auto' ? tr('Check and install automatically at 04:17 daily (device time).', '每天 04:17 检查并自动安装（设备本地时间）') : tr('Check daily at 04:17 (device time). Installation requires confirmation.', '每天 04:17 检查，手动确认安装（设备本地时间）');
+                policy.textContent = s.mode === 'auto' ? tr('Check and install automatically at 04:30 daily (device time).', '每天 04:30 检查并自动安装（设备本地时间）') : tr('Check daily at 04:30 (device time). Installation requires confirmation.', '每天 04:30 检查，手动确认安装（设备本地时间）');
                 buttons.replaceChildren();
                 function button(label, action, warning) {
                     const b = E('button', {class: 'btn cbi-button cbi-button-action', style: 'margin:0.25em'}, label);
