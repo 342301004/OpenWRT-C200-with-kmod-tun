@@ -3,7 +3,7 @@ name: C200 Auto - Argon iStore AdGuard Tailscale ttyd
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/c200.yml']
+    paths: ['.github/workflows/c200.yml', 'ota/**']
   schedule:
     - cron: '17,47 * * * *'
 permissions:
@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      pub: ${{ steps.signing.outputs.pub }}
       build: ${{ steps.resolve.outputs.build }}
       key: ${{ steps.resolve.outputs.key }}
       tag: ${{ steps.resolve.outputs.tag }}
@@ -24,10 +25,23 @@ jobs:
       argon: ${{ steps.resolve.outputs.argon }}
       store: ${{ steps.resolve.outputs.store }}
     steps:
+      - id: signing
+        name: Derive public key for firmware
+        env:
+          KEY: ${{ secrets.C200_OTA_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEY" ]; then
+            printf '%s\n' "$KEY" | tr -d '\r' | openssl pkey -passin pass: -pubout -out public.pem
+            echo "pub=$(base64 -w0 public.pem)" >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::C200_OTA_KEY missing. Artifacts only, no signed OTA release.'
+          fi
       - id: resolve
         name: Resolve stable C-200 and Argon releases and iStore main
         shell: python
         env:
+          PUBLIC_KEY: ${{ steps.signing.outputs.pub }}
           GH_TOKEN: ${{ github.token }}
         run: |
           import os, hashlib, re, json, urllib.request
@@ -66,7 +80,8 @@ jobs:
               raise ValueError('Unexpected Argon tag')
           argon = commit(theme, version)
           store = commit('istoreos/istore', 'main')
-          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:recipe4'.encode()).hexdigest()[:16]
+          pub = env['PUBLIC_KEY']
+          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:{pub}:recipe5'.encode()).hexdigest()[:16]
           key = f'C200-{m[1]}-{digest}'
           def exists(name):
               data = get(env['GITHUB_REPOSITORY'] + '/actions/artifacts?per_page=100&name=' + name)
@@ -104,13 +119,17 @@ jobs:
       STORE_REV: ${{ needs.check.outputs.store }}
       PORT_TAG: ${{ needs.check.outputs.tag }}
       REQUIRED: >-
-        kmod-tun luci-base luci-theme-bootstrap luci-theme-argon
+        openssl-util curl ca-bundle kmod-tun luci-base luci-theme-bootstrap luci-theme-argon
         luci-i18n-base-zh-cn luci-i18n-argon-config-zh-cn
         luci-compat luci-app-store taskd luci-lib-taskd luci-lib-xterm
         adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn
         tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn
         ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: recipe
       - name: Prepare temporary runner
         run: |
           set -euo pipefail
@@ -186,11 +205,16 @@ jobs:
           bash -n main/build-main.sh
           git diff
       - name: Compile OpenWrt
+        env:
+          PUBLIC_KEY: ${{ needs.check.outputs.pub }}
+          BUILD_KEY: ${{ needs.check.outputs.key }}
         run: |
           set -euo pipefail
           (while sleep 120; do df -h .; tail -n 3 openwrt/build-ipq60xx.log || true; done) &
           monitor=$!
           trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          printf '%s' "$PUBLIC_KEY" | base64 -d > public.pem
+          bash recipe/ota/install.sh port/main/files/files "$(cut -d- -f2 <<< "$BUILD_KEY")" "$GITHUB_RUN_ID" public.pem
           bash port/main/build-main.sh ipq60xx "$PWD/openwrt"
       - name: Verify C-200 manifest and save only its upgrade image
         run: |
@@ -215,6 +239,7 @@ jobs:
             awk -v p="$p" '$1==p {print; found=1} END {exit !found}' "$manifest" || { echo "::error::Not in C-200 manifest: $p"; exit 1; }
           done
           mkdir "$root/result"
+          test -x "$root/openwrt/files/usr/sbin/c200-ota"
           cp "$image" "$root/result/"
           cp "$manifest" "$root/result/$base.manifest"
           cd "$root/result"
@@ -238,3 +263,45 @@ jobs:
           test -f openwrt/build-ipq60xx.log || exit 0
           grep -Ei 'error:|failed to build|no space left' openwrt/build-ipq60xx.log | tail -40 || true
           tail -80 openwrt/build-ipq60xx.log || true
+  publish:
+    needs: [check, firmware]
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.pub != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      BUILD_KEY: ${{ needs.check.outputs.key }}
+    steps:
+      - name: Fetch verified build output
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -n "$BUILD_KEY" -D result
+      - name: Sign board, build, run ID and image hash
+        env:
+          KEY: ${{ secrets.C200_OTA_KEY }}
+          PUBLIC_KEY: ${{ needs.check.outputs.pub }}
+        run: |
+          set -euo pipefail
+          cd result
+          image=openwrt-qualcommax-ipq60xx-arista_c-200-squashfs-sysupgrade.bin
+          test -s "$image"
+          hash=$(sha256sum "$image" | cut -d' ' -f1)
+          echo "$hash  $image" > SHA256SUMS
+          echo "arista,c-200 $(cut -d- -f2 <<< "$BUILD_KEY") $GITHUB_RUN_ID $hash" > ota.txt
+          printf '%s' "$PUBLIC_KEY" | base64 -d > public.pem
+          printf '%s\n' "$KEY" | tr -d '\r' | openssl dgst -sha256 -sign /dev/stdin -out ota.sig ota.txt
+          openssl dgst -sha256 -verify public.pem -signature ota.sig ota.txt
+      - name: Publish signed firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd result
+          gh release create "c200-$GITHUB_RUN_ID" --target "$GITHUB_SHA" --latest \
+            --title "$BUILD_KEY · $GITHUB_RUN_ID" --notes-file source.txt \
+            openwrt-qualcommax-ipq60xx-arista_c-200-squashfs-sysupgrade.bin \
+            openwrt-qualcommax-ipq60xx-arista_c-200.manifest SHA256SUMS ota.txt ota.sig public.pem source.txt
