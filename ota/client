@@ -21,7 +21,8 @@ get() {
 }
 verify() {
     openssl dgst -sha256 -verify "$pub" -signature ota.sig ota.txt >/dev/null || fail '签名无效，已停止'
-    read -r device build run hash extra < ota.txt || fail '清单格式错误'
+    [ "$(awk 'END {print NR}' ota.txt)" = 1 ] &&
+        read -r device build run hash extra < ota.txt || fail '清单格式错误'
     [ "$device" = "$board" ] && [ -z "$extra" ] && grep -Eq '^arista,c-200 [0-9]{1,9} [0-9]{1,16} [a-f0-9]{64}$' ota.txt || fail '机型或清单错误'
     [ "$build" -ge "$current" ] || fail '拒绝降级'
     awk -v a="$run" -v b="$serial" 'BEGIN{exit !(a+0>b+0)}' || { msg '当前已是最新版本'; exit 0; }
@@ -57,8 +58,8 @@ apply() {
     [ ! -f "$backup" ] || mv "$backup" "$dir/previous.tgz"
     if ! (sysupgrade -b "$dir/config.tgz" && tar -tzf "$dir/config.tgz" >/dev/null &&
           cp "$dir/config.tgz" "$backup.new" && chmod 600 "$backup.new" && mv "$backup.new" "$backup" &&
-          sysupgrade -l | grep -qxE '/?etc/c200-ota-backup.tgz'); then
-        rm -f "$backup.new"
+          sysupgrade -l | grep -qxE '/?etc/c200-ota-backup[.]tgz'); then
+        rm -f "$backup.new" config.tgz
         [ ! -f previous.tgz ] || mv previous.tgz "$backup"
         fail '备份校验失败，已取消升级'
     fi

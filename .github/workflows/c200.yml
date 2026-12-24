@@ -3,7 +3,7 @@ name: C200 Auto - Argon iStore AdGuard Tailscale ttyd
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/c200.yml', 'ota/**']
+    paths: ['.github/workflows/c200.yml', 'ota/**', 'scripts/**']
   schedule:
     - cron: '0,30 * * * *'
 permissions:
@@ -39,10 +39,15 @@ jobs:
           else
             echo '::warning::C200_OTA_KEY missing. Artifacts only, no signed OTA release.'
           fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, supports SHA-256 repositories
+        with:
+          persist-credentials: false
+          path: recipe
       - id: resolve
         name: Resolve stable C-200 and Argon releases and iStore main
         shell: python
         env:
+          RECIPE_HASH: ${{ hashFiles('recipe/.github/workflows/c200.yml', 'recipe/ota/**', 'recipe/scripts/**') }}
           PUBLIC_KEY: ${{ steps.signing.outputs.pub }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -83,7 +88,10 @@ jobs:
           argon = commit(theme, version)
           store = commit('istoreos/istore', 'main')
           pub = env['PUBLIC_KEY']
-          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:{pub}:recipe6'.encode()).hexdigest()[:16]
+          recipe = env['RECIPE_HASH']
+          if not recipe:
+              raise ValueError('Missing firmware recipe hash')
+          digest = hashlib.sha256(f'{tag}:{port}:{argon}:{store}:{pub}:{recipe}'.encode()).hexdigest()[:16]
           key = f'C200-{m[1]}-{digest}'
           def exists(name):
               data = get(env['GITHUB_REPOSITORY'] + '/actions/artifacts?per_page=100&name=' + name)
@@ -148,61 +156,7 @@ jobs:
           cd port
           git checkout --detach "$PORT_COMMIT"
           test "$(git rev-parse HEAD)" = "$PORT_COMMIT"
-          seed=main/config/ipq60xx.seed
-          grep -qx CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_arista_c-200=y "$seed"
-          sed -i '/^CONFIG_ALL_KMODS=/d' "$seed"
-          printf '\n# CONFIG_ALL_KMODS is not set\nCONFIG_LUCI_LANG_zh_Hans=y\n' >> "$seed"
-          # GNU tar defaults to XZ support. Enable the target-side xz-utils menu and binary.
-          for p in xz-utils xz tar libuci-lua mount-utils $REQUIRED; do echo "CONFIG_PACKAGE_$p=y" >> "$seed"; done
-          python3 - <<'PATCH'
-          from pathlib import Path
-          script = Path('main/build-main.sh')
-          s = script.read_text()
-          def before(marker, body):
-              global s
-              assert s.count(marker) == 1, marker
-              s = s.replace(marker, body + '\n' + marker)
-          before('./scripts/feeds update -a', r'''echo "src-git istore https://github.com/istoreos/istore.git^${STORE_REV}" >> feeds.conf''')
-          before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
-          ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
-          ./scripts/feeds install xz tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
-          git clone https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
-          git -C package/luci-theme-argon checkout --detach "$ARGON_REV"
-          test "$(git -C package/luci-theme-argon rev-parse HEAD)" = "$ARGON_REV"
-          # Record the exact per-device package list before OpenWrt strips package metadata.
-          python3 - <<'CAPTURE'
-          from pathlib import Path
-          mk = Path("include/image.mk")
-          data = mk.read_text()
-          anchor = "\t$(call package_manifest,$(mkfs_cur_target_dir),1) > $(mkfs_cur_target_dir).manifest"
-          if data.count(anchor) != 1:
-              raise SystemExit("Unexpected per-device manifest recipe in include/image.mk")
-          copy = '\t@if [ -n "$(ROOTFS_ID/arista_c-200)" ] && [ "$*" = "$(ROOTFS_ID/arista_c-200)" ]; then cp "$(mkfs_cur_target_dir).manifest" "$(TOPDIR)/c200-rootfs.manifest"; fi'
-          mk.write_text(data.replace(anchor, anchor + "\n" + copy))
-          CAPTURE
-          # Only change the shipped ttyd default. Restored settings take precedence.
-          cfg=feeds/packages/utils/ttyd/files/ttyd.config
-          grep -qx 'config ttyd' "$cfg"
-          sed -i '/^config ttyd$/a\    option enable 0' "$cfg"
-          grep -q 'option enable 0' "$cfg"
-          ''')
-          before('O=bin/targets/$TARGET/$PROFILE', r'''if ! grep -Fxq 'CONFIG_PACKAGE_luci-app-store=y' .config; then
-              echo "Retrying iStore selection after dependency resolution"
-              sed -i -e '/^CONFIG_PACKAGE_luci-app-store=/d' -e '/^# CONFIG_PACKAGE_luci-app-store is not set$/d' .config
-              echo CONFIG_PACKAGE_luci-app-store=y >> .config
-              make defconfig
-          fi
-          missing=0
-          for p in $REQUIRED; do
-              grep -Fxq "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Missing package selection: $p"; missing=1; }
-          done
-          if [ "$missing" != 0 ]; then
-              grep -E 'PACKAGE_(luci-app-store|curl|tar|TAR_XZ|xz-utils|xz|libuci-lua|mount-utils|luci-lib-taskd)(=| )' .config || true
-              grep -A20 'config PACKAGE_luci-app-store$' tmp/.config-package.in || true
-              exit 1
-          fi''')
-          script.write_text(s)
-          PATCH
+          python3 ../recipe/scripts/prepare.py
           bash -n main/build-main.sh
       - name: Compile OpenWrt
         env:
@@ -234,7 +188,12 @@ jobs:
             awk -v p="$p" '$1==p {print; found=1} END {exit !found}' "$manifest" || { echo "::error::Not in C-200 manifest: $p"; exit 1; }
           done
           mkdir "$root/result"
-          test -x "$root/openwrt/files/usr/sbin/c200-ota"
+          for file in usr/sbin/c200-ota usr/share/c200-ota/schedule usr/libexec/rpcd/c200ota; do
+            test -x "$root/openwrt/files/$file" || { echo "::error::Missing OTA component: $file"; exit 1; }
+          done
+          if [ -s "$root/public.pem" ]; then
+            cmp "$root/public.pem" "$root/openwrt/files/usr/share/c200-ota/public.pem"
+          fi
           cp "$image" "$root/result/"
           cp "$manifest" "$root/result/$IMAGE_BASE.manifest"
           cd "$root/result"
