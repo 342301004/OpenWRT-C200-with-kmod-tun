@@ -5,7 +5,7 @@ name: C200 Auto - Argon iStore AdGuard Tailscale ttyd
     branches: [main]
     paths: ['.github/workflows/c200.yml', 'ota/**']
   schedule:
-    - cron: '17,47 * * * *'
+    - cron: '0,30 * * * *'
 permissions:
   contents: read
   actions: read
