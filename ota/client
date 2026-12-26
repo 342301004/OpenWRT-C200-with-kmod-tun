@@ -110,6 +110,7 @@ esac
 [ "$(cat /tmp/sysinfo/board_name)" = "$board" ] || fail '仅支持 Arista C-200'
 [ -s "$pub" ] || fail '未内置验证公钥，请手动安装已签名版本'
 case "$1" in
+  apps) /usr/share/c200-ota/apps;;
   check) check;;
   prepare) prepare;;
   apply) apply "$2";;
