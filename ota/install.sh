@@ -7,15 +7,20 @@ install -m755 "$src/client" "$dst/usr/sbin/c200-ota"
 install -m755 "$src/schedule" "$dst/usr/share/c200-ota/schedule"
 install -m755 "$src/rpc" "$dst/usr/libexec/rpcd/c200ota"
 install -m644 "$src/view.js" "$dst/www/luci-static/resources/view/system/c200ota.js"
+case "${GITHUB_REF:-}" in
+    refs/heads/test) installed=test;;
+    *) installed=stable;;
+esac
+echo "$installed" > "$dst/usr/share/c200-ota/channel"
 echo "$2 $3" > "$dst/usr/share/c200-ota/version"
 if [ -s "$4" ]; then install -m644 "$4" "$dst/usr/share/c200-ota/public.pem"; fi
 cat > "$dst/usr/share/luci/menu.d/c200ota.json" <<'JSON'
 {"admin/system/c200ota":{"title":"C-200 OTA","order":72,"action":{"type":"view","path":"system/c200ota"},"depends":{"acl":["c200ota"]}}}
 JSON
 cat > "$dst/usr/share/rpcd/acl.d/c200ota.json" <<'JSON'
-{"c200ota":{"description":"C-200 OTA","read":{"ubus":{"c200ota":["status"]}},"write":{"ubus":{"c200ota":["check","prepare","apply","auto","manual","schedule"]}}}}
+{"c200ota":{"description":"C-200 OTA","read":{"ubus":{"c200ota":["status"]}},"write":{"ubus":{"c200ota":["check","prepare","apply","auto","manual","stable","test","schedule"]}}}}
 JSON
-printf "config ota 'main'\n\toption mode 'manual'\n\toption time '00:00'\n" > "$dst/etc/config/c200ota"
+printf "config ota 'main'\n\toption channel 'stable'\n\toption mode 'manual'\n\toption time '00:00'\n" > "$dst/etc/config/c200ota"
 printf '%s\n' /etc/c200-ota-backup.tgz /etc/config/c200ota > "$dst/lib/upgrade/keep.d/c200ota"
 cat > "$dst/etc/uci-defaults/95-c200ota" <<'CRON'
 /usr/share/c200-ota/schedule init || exit 1
