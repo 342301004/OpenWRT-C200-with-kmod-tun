@@ -32,3 +32,16 @@ esac
 exit 0
 LANGUAGE
 chmod 755 "$dst/etc/uci-defaults/zz-c200-language"
+
+# The build-only iStore feed has no index on the OpenWrt snapshot mirror.
+cat > "$dst/etc/uci-defaults/99-c200-apk" <<'FEEDS'
+list=/etc/apk/repositories.d/distfeeds.list
+[ -f "$list" ] || exit 0
+bad='^[[:space:]]*https://downloads[.]openwrt[.]org/snapshots/packages/aarch64_cortex-a53/istore/packages[.]adb[[:space:]]*$'
+if grep -q "$bad" "$list"; then
+    sed -i "s|${bad}|# &|" "$list" || exit 1
+    ! grep -q "$bad" "$list" || exit 1
+fi
+exit 0
+FEEDS
+chmod 755 "$dst/etc/uci-defaults/99-c200-apk"
