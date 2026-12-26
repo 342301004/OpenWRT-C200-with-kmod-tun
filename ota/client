@@ -10,8 +10,8 @@ read -r current serial < /usr/share/c200-ota/version
 mkdir -p "$dir"
 cd "$dir"
 msg() {
-    printf '%s\n' "$1" > status.new
-    mv status.new status
+    printf '%s\n' "$1" > "$dir/status.new"
+    mv "$dir/status.new" "$dir/status"
     logger -t c200-ota "$1"
 }
 fail() { msg "$1"; exit 1; }
@@ -23,16 +23,32 @@ verify() {
     openssl dgst -sha256 -verify "$pub" -signature ota.sig ota.txt >/dev/null || fail '签名无效，已停止'
     [ "$(awk 'END {print NR}' ota.txt)" = 1 ] &&
         read -r device build run hash extra < ota.txt || fail '清单格式错误'
-    [ "$device" = "$board" ] && [ -z "$extra" ] && grep -Eq '^arista,c-200 [0-9]{1,9} [0-9]{1,16} [a-f0-9]{64}$' ota.txt || fail '机型或清单错误'
+    [ "$device" = "$identity" ] && [ -z "$extra" ] && grep -Eq '^arista,c-200(-test)? [0-9]{1,9} [0-9]{1,16} [a-f0-9]{64}$' ota.txt || fail '机型或清单错误'
     [ "$build" -ge "$current" ] || fail '拒绝降级'
     awk -v a="$run" -v b="$serial" 'BEGIN{exit !(a+0>b+0)}' || { msg '当前已是最新版本'; exit 0; }
 }
 check() {
-    rm -f ready image.bin
+    # Stage metadata separately. A failed refresh must not discard a verified image.
+    mkdir -p probe
+    cd probe
     msg '正在检查签名版本'
-    get "$base/latest/download/ota.txt" ota.txt 35 2048 &&
-    get "$base/latest/download/ota.sig" ota.sig 35 4096 || fail '无法获取发布信息，请检查网络和系统时间'
+    get "$base/$index/ota.txt" ota.txt 35 2048 &&
+    get "$base/$index/ota.sig" ota.sig 35 4096 || {
+        [ "$channel" != test ] || fail '无法获取测试版，请确认已发布并检查网络'
+        fail '无法获取发布信息，请检查网络和系统时间'
+    }
     verify
+    cd "$dir"
+    if [ -s ready ] && [ "$(cat ready)" = "$run" ] &&
+       [ -s image.bin ] && printf '%s  image.bin\n' "$hash" | sha256sum -c - >/dev/null 2>&1; then
+        mv probe/ota.txt ota.txt
+        mv probe/ota.sig ota.sig
+        msg "Build $build · $run 已通过签名、哈希和兼容性检查"
+        return 0
+    fi
+    rm -f ready image.bin
+    mv probe/ota.txt ota.txt
+    mv probe/ota.sig ota.sig
     msg "发现 Build $build · $run"
 }
 validate() {
@@ -41,9 +57,10 @@ validate() {
 }
 prepare() {
     check
+    [ ! -s ready ] || return 0
     [ "$(df -k /tmp | awk 'END{print $4}')" -gt 98304 ] || fail '临时空间不足 96 MiB'
     msg "正在下载 Build $build 并校验"
-    get "$base/download/c200-$run/$file" image.bin 600 83886080 || fail '固件下载失败'
+    get "$base/download/$prefix-$run/$file" image.bin 600 83886080 || fail '固件下载失败'
     validate
     echo "$run" > ready
     msg "Build $build · $run 已通过签名、哈希和兼容性检查"
@@ -67,11 +84,29 @@ apply() {
     msg '正在保留配置升级，请勿断电'
     sysupgrade "$dir/image.bin" || fail '升级启动失败'
 }
-case "$1" in
-  manual|auto) uci set "c200ota.main.mode=$1"; uci commit c200ota; exit 0;;
-esac
 mkdir lock 2>/dev/null || exit 1
-trap 'rmdir lock' EXIT
+trap 'rmdir "$dir/lock"' EXIT
+channel=$(uci -q get c200ota.main.channel || echo stable)
+case "$channel" in
+    stable) index=latest/download; prefix=c200; identity=$board;;
+    test) index=download/c200-test; prefix=c200-test; identity=$board-test;;
+    *) echo 'Invalid OTA channel' >&2; exit 1;;
+esac
+case "$1" in
+  stable|test)
+    [ "$channel" != "$1" ] || exit 0
+    uci set "c200ota.main.channel=$1"
+    uci set c200ota.main.mode=manual
+    uci commit c200ota
+    rm -f ready image.bin ota.txt ota.sig
+    msg '尚未检查'
+    exit 0;;
+  manual|auto)
+    [ "$1" != auto ] || [ "$channel" = stable ] || exit 1
+    uci set "c200ota.main.mode=$1"
+    uci commit c200ota
+    exit 0;;
+esac
 [ "$(cat /tmp/sysinfo/board_name)" = "$board" ] || fail '仅支持 Arista C-200'
 [ -s "$pub" ] || fail '未内置验证公钥，请手动安装已签名版本'
 case "$1" in
@@ -79,7 +114,7 @@ case "$1" in
   prepare) prepare;;
   apply) apply "$2";;
   daily)
-    if [ "$(mode)" = auto ]; then
+    if [ "$channel" = stable ] && [ "$(mode)" = auto ]; then
         prepare
         [ "$(mode)" = auto ] || exit 0
         apply "$run"

@@ -1,6 +1,6 @@
 #!/bin/sh
 case "$1" in
-list) echo '{"status":{},"check":{},"prepare":{},"apply":{"run":"String"},"auto":{},"manual":{},"schedule":{"time":"String"}}';;
+list) echo '{"status":{},"check":{},"prepare":{},"apply":{"run":"String"},"auto":{},"manual":{},"stable":{},"test":{},"schedule":{"time":"String"}}';;
 call)
     read -r input
     dir=/tmp/c200-ota
@@ -10,6 +10,8 @@ call)
         read -r build serial < /usr/share/c200-ota/version
         json_init
         json_add_string current "Build $build · $serial"
+        json_add_string channel "$(uci -q get c200ota.main.channel || echo stable)"
+        json_add_string installed "$(cat /usr/share/c200-ota/channel)"
         json_add_string time "$(/usr/share/c200-ota/schedule get)"
         json_add_string mode "$(uci -q get c200ota.main.mode || echo manual)"
         json_add_string ready "$(cat "$dir/ready" 2>/dev/null)"
@@ -23,7 +25,11 @@ call)
         /usr/share/c200-ota/schedule set "$time" >/dev/null 2>&1 || exit 1
         echo '{}'
         exit 0;;
-    check|prepare|auto|manual) set -- "$2";;
+    stable|test|auto|manual)
+        /usr/sbin/c200-ota "$2" >/dev/null 2>&1 || exit 1
+        echo '{}'
+        exit 0;;
+    check|prepare) set -- "$2";;
     apply) run=$(jsonfilter -s "$input" -e '@.run')
         case "$run" in ''|*[!0-9]*) exit 1;; esac
         set -- apply "$run";;

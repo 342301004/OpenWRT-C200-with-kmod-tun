@@ -2,7 +2,7 @@ name: C200 Auto - Argon iStore AdGuard Tailscale ttyd
 'on':
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, test]
     paths: ['.github/workflows/c200.yml', 'ota/**', 'scripts/**']
   schedule:
     - cron: '0,30 * * * *'
@@ -10,7 +10,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: c200-auto
+  group: c200-auto-${{ github.ref }}
   cancel-in-progress: false
 env:
   IMAGE_BASE: openwrt-qualcommax-ipq60xx-arista_c-200
@@ -216,7 +216,7 @@ jobs:
           tail -80 openwrt/build-ipq60xx.log || true
   publish:
     needs: [check, firmware]
-    if: github.ref == 'refs/heads/main' && needs.check.outputs.pub != ''
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test') && needs.check.outputs.pub != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -243,7 +243,9 @@ jobs:
           read -r hash filename < SHA256SUMS
           test "$filename" = "$image"
           sha256sum -c SHA256SUMS
-          echo "arista,c-200 $(cut -d- -f2 <<< "$BUILD_KEY") $GITHUB_RUN_ID $hash" > ota.txt
+          identity=arista,c-200
+          if [[ "$GITHUB_REF" == refs/heads/test ]]; then identity=arista,c-200-test; fi
+          echo "$identity $(cut -d- -f2 <<< "$BUILD_KEY") $GITHUB_RUN_ID $hash" > ota.txt
           printf '%s' "$PUBLIC_KEY" | base64 -d > public.pem
           printf '%s\n' "$KEY" | tr -d '\r' | openssl dgst -sha256 -sign /dev/stdin -out ota.sig ota.txt
           openssl dgst -sha256 -verify public.pem -signature ota.sig ota.txt
@@ -253,7 +255,21 @@ jobs:
         run: |
           set -euo pipefail
           cd result
-          gh release create "c200-$GITHUB_RUN_ID" --target "$GITHUB_SHA" --latest \
+          case "$GITHUB_REF" in
+            refs/heads/main) tag="c200-$GITHUB_RUN_ID"; flags=(--latest);;
+            refs/heads/test) tag="c200-test-$GITHUB_RUN_ID"; flags=(--prerelease --latest=false);;
+            *) exit 1;;
+          esac
+          gh release create "$tag" --target "$GITHUB_SHA" "${flags[@]}" \
             --title "$BUILD_KEY · $GITHUB_RUN_ID" --notes-file source.txt \
             "$IMAGE_BASE-squashfs-sysupgrade.bin" \
             "$IMAGE_BASE.manifest" SHA256SUMS ota.txt ota.sig public.pem source.txt
+          if [[ "$GITHUB_REF" == refs/heads/test ]]; then
+            # Publish the channel pointer only after the versioned image is available.
+            if gh release view c200-test >/dev/null 2>&1; then
+              gh release upload c200-test ota.txt ota.sig --clobber
+            else
+              gh release create c200-test --target "$GITHUB_SHA" --prerelease --latest=false \
+                --title "C-200 test channel" --notes "Signed index for manual test updates." ota.txt ota.sig
+            fi
+          fi

@@ -32,9 +32,10 @@ Open **System → C-200 OTA**. If the verification key is missing, first install
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
+| Update channel | Stable (main) | Test (test) uses signed pre-releases and requires manual installation. |
 | Daily check time | 00:00 | Uses device local time. Check the time zone, choose a time and select **Save time**. |
 | Installation | Manual confirmation | Select **Enable automatic installation** to install verified releases during the daily check. |
 
-To install immediately, select **Check for updates → Download and verify → Upgrade and keep settings**. Checking again clears the staged download. A pending manual installation pauses scheduled checks until the image is installed or a new check is requested.
+To install immediately, select **Check for updates → Download and verify → Upgrade and keep settings**. Checking again keeps a verified download for the same release. Switching channels clears pending downloads and resets installation to manual. The installed firmware stays in place. Returning to Stable requires a newer eligible stable release. A pending manual installation pauses scheduled checks until the image is installed or a new check is requested.
 
 OTA preserves settings and restarts the device. Network access will be interrupted. **There is no automatic rollback.** Keep an offline backup even when a local backup exists at `/etc/c200-ota-backup.tgz`.
