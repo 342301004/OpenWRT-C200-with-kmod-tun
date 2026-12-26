@@ -2,6 +2,7 @@
 # Offline dry run. Requires Python 3 + PyYAML, ssh-keygen and OpenSSL.
 set -eu
 cd "$(dirname "$0")/.."
+export GITHUB_REF=refs/heads/main
 (
 set -eu
 d=$(mktemp -d)
@@ -15,6 +16,9 @@ sed '1s/^/# /' "$d/list" > "$d/expected"
 sh "$d/fix"
 sh "$d/fix"
 cmp "$d/expected" "$d/list"
+grep -q "option channel 'stable'" "$d/stage/etc/config/c200ota"
+GITHUB_REF=refs/heads/test bash ota/install.sh "$d/test" 274 2 /dev/null
+grep -qx test "$d/test/usr/share/c200-ota/channel"
 echo feed-ok
 )
 set -e
@@ -32,11 +36,18 @@ for job in j.values():
   else:subprocess.run(['bash','-n'],input=a['run'],text=True,check=True)
 p=Path(os.environ['t'])
 (p/'sign').write_text(j['publish']['steps'][1]['run'])
+(p/'publish').write_text(j['publish']['steps'][2]['run'])
 (p/'key').write_text(j['check']['steps'][0]['run'])
 s=Path('ota/client').read_text().replace('/tmp/c200-ota',str(p)+'/cache').replace('/usr/share/c200-ota',str(p)).replace('/tmp/sysinfo/board_name',str(p)+'/board').replace('/etc/c200-ota-backup.tgz',str(p)+'/backup').replace('/etc/c200-ota-backup','BAD')
-s=s[:s.index('get() {')]+'''get() { cp "$t/result/${1##*/}" "$2"; }
+s=s[:s.index('get() {')]+'''get() { echo "$1" >> "$t/urls"; cp "$t/result/${1##*/}" "$2"; }
 logger() { :; }
-uci() { echo manual; }
+uci() {
+ case "$1" in
+ -q) cat "$t/${3##*.}" 2>/dev/null;;
+ set) name=${2%=*}; echo "${2#*=}" > "$t/${name##*.}";;
+ commit) :;;
+ esac
+}
 df() { echo "fs 0 0 120000"; }
 sysupgrade() {
  case "$1" in
@@ -96,4 +107,45 @@ sh mock prepare
 test ! -e cache/ready
 echo forged >> result/ota.txt
 if sh mock prepare; then exit 1; fi
+echo '274 51241643626' > version
+bash sign
+sh mock prepare
+grep -q '/latest/download/ota.txt$' urls
+sh mock auto
+sh mock test
+test ! -e cache/ready
+grep -qx manual mode
+if sh mock auto; then exit 1; fi
+if sh mock prepare; then exit 1; fi
+grep -q '/download/c200-test/ota.txt$' urls
+grep -q '机型或清单错误' cache/status
+export GITHUB_REF=refs/heads/test
+bash sign
+rm -f flashed
+echo auto > mode
+sh mock daily
+test ! -e flashed
+sh mock prepare
+grep -q '/download/c200-test-51241643627/' urls
+sh mock apply 51241643627
+test -e flashed
+sh mock prepare
+sh mock stable
+test ! -e cache/ready
+grep -qx manual mode
+if sh mock prepare; then exit 1; fi
+grep -q '机型或清单错误' cache/status
+export GITHUB_REF=refs/heads/main GITHUB_SHA=mock
+bash sign
+echo '274 51241643628' > version
+sh mock prepare
+test ! -e cache/ready
+grep -q '当前已是最新版本' cache/status
+gh() { echo "$*" >> "$t/published"; }
+export -f gh
+bash publish
+grep -q 'release create c200-51241643627 --target mock --latest ' published
+GITHUB_REF=refs/heads/test bash publish
+grep -q 'release create c200-test-51241643627 --target mock --prerelease --latest=false' published
+grep -q 'release upload c200-test ota.txt ota.sig' published
 echo tests-ok
