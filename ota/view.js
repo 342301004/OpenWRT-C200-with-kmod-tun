@@ -20,7 +20,7 @@ const messages = {
     '当前已是最新版本': 'Firmware is up to date.',
     '正在检查签名版本': 'Checking for signed updates…',
     '无法获取发布信息，请检查网络和系统时间': 'Cannot fetch release details. Check connectivity and the system clock.',
-    '无法获取测试版，请确认已发布并检查网络': 'Test release unavailable. Check publication and connectivity.',
+    '无法获取 Beta 版，请确认已发布并检查网络': 'Beta release unavailable. Check publication and connectivity.',
     '固件 SHA-256 校验失败': 'Firmware SHA-256 verification failed.',
     'OpenWrt 兼容性校验失败，禁止强刷': 'OpenWrt compatibility check failed. Do not force the upgrade.',
     '临时空间不足 96 MiB': 'More than 96 MiB of temporary space is required.',
@@ -49,13 +49,13 @@ return view.extend({
         const info = E('p'), status = E('p'), policy = E('p'), buttons = E('div');
         const channel = E('select', {id: 'ota-channel'}, [
             E('option', {value: 'stable'}, tr('Stable (main)', '正式版（main）')),
-            E('option', {value: 'test'}, tr('Test (test)', '测试版（test）'))
+            E('option', {value: 'test'}, tr('Beta', 'Beta（测试版）'))
         ]);
         const note = E('p');
         channel.onchange = function() {
             const next = channel.value;
-            if (!window.confirm(tr('Switch channel? This clears any pending download and sets installation to manual. Installed firmware will stay unchanged. Test builds may be unstable. OTA cannot downgrade.',
-                '切换通道将清除待安装的固件，改为手动安装。当前固件保持不变。测试版可能不稳定，OTA 不支持降级。'))) {
+            if (!window.confirm(tr('Switch channel? This clears any pending download and sets installation to manual. Installed firmware will stay unchanged. Beta builds may be unstable. OTA cannot downgrade.',
+                '切换通道将清除待安装的固件，改为手动安装。当前固件保持不变。Beta 版可能不稳定，OTA 不支持降级。'))) {
                 channel.value = next === 'test' ? 'stable' : 'test';
                 return;
             }
@@ -134,9 +134,9 @@ return view.extend({
                 const testing = s.channel === 'test';
                 channel.value = s.channel;
                 channel.disabled = busy;
-                note.textContent = testing ? tr('Test builds require manual confirmation. Returning to Stable waits for a newer stable build.', '测试版仅手动安装。切回正式版后，需要等待更新的正式固件。') : '';
+                note.textContent = testing ? tr('Beta builds require manual confirmation. Returning to Stable waits for a newer stable build.', 'Beta 版仅手动安装。切回正式版后，需要等待更新的正式固件。') : '';
                 info.textContent = tr('Current firmware  ', '当前固件  ') + s.current +
-                    (s.installed === 'test' ? tr(' (test)', '（测试版）') : tr(' (stable)', '（正式版）'));
+                    (s.installed === 'test' ? tr(' (Beta)', '（Beta 版）') : tr(' (stable)', '（正式版）'));
                 status.textContent = s.signed ? localize(s.message) : localize('未内置验证公钥，请手动安装已签名版本');
                 policy.textContent = (!testing && s.mode === 'auto'
                     ? tr('Check and install automatically at %s daily (device time).', '每天 %s 检查并自动安装（设备本地时间）')
