@@ -1,0 +1,50 @@
+#!/bin/sh
+# Invoked by c200-ota under the shared OTA lock, in its private work directory.
+set -eu
+export LC_ALL=C
+umask 077
+report() {
+    printf '%s\n' "$1" > apps.status.new
+    mv apps.status.new apps.status
+    logger -t c200-apps "$1"
+}
+stop() { report "$1"; exit 1; }
+exec > apps.log 2>&1
+report checking
+rm -f apps.names
+command -v apk >/dev/null || stop unsupported
+apk update || stop feeds
+# Only installed packages with an upgrade in the configured signed feeds.
+set --
+for name in tailscale adguardhome ttyd luci-app-tailscale-community luci-app-adguardhome luci-app-ttyd luci-i18n-tailscale-community-zh-cn luci-i18n-adguardhome-zh-cn luci-i18n-ttyd-zh-cn; do
+    apk list --upgradable "$name" > apps.available || stop feeds
+    if [ -s apps.available ]; then
+        set -- "$@" "$name"
+    fi
+done
+if [ "$#" -eq 0 ]; then report current; exit 0; fi
+printf '%s\n' "$*" > apps.names
+# Avoid apk's separate self-upgrade phase. Older apk releases use a different flag.
+help=$(apk upgrade --help 2>&1 || true)
+case "$help" in
+    *preupgrade*) flag=--preupgrade=no;;
+    *self-upgrade*) flag=--no-self-upgrade;;
+    *) stop unsupported;;
+esac
+apk upgrade "$flag" --simulate "$@" > apps.plan 2>&1 || stop blocked
+# Reject extra dependencies, removals, downgrades and unrecognized plans.
+awk -v names="$*" '
+BEGIN { n=split(names,a," "); for(i=1;i<=n;i++) want[a[i]]=1 }
+/^[[:space:]]*$/ || /^OK:/ {next}
+$1 ~ /^\([0-9]+\/[0-9]+\)$/ && $2=="Upgrading" && want[$3]==1 {delete want[$3]; next}
+{bad=1}
+END {for (k in want) bad=1; exit bad+0}
+' apps.plan || stop blocked
+[ "$(df -k /overlay | awk 'END{print $4}')" -ge 65536 ] || stop space
+report installing
+apk upgrade "$flag" "$@" || stop failed
+for name do
+    apk list --upgradable "$name" > apps.after || stop failed
+    [ ! -s apps.after ] || stop failed
+done
+report done

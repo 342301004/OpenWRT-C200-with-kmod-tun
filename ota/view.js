@@ -70,6 +70,29 @@ return view.extend({
                 return update();
             });
         };
+        const appStatus = E('p', {role: 'status'});
+        const appButton = E('button', {type: 'button', class: 'btn cbi-button cbi-button-action'},
+            tr('Update apps', '一键更新软件'));
+        const appMessages = {
+            idle: tr('No checks yet.', '尚未检查'),
+            checking: tr('Refreshing package lists and checking dependencies…', '正在刷新软件源并检查依赖…'),
+            installing: tr('Installing…', '正在安装…'),
+            done: tr('Packages updated.', '软件包已更新。'),
+            current: tr('No supported updates in configured feeds.', '当前软件源中没有可用的应用更新。'),
+            feeds: tr('Package list refresh failed.', '软件源刷新失败。'),
+            blocked: tr('Upgrade plan blocked. Use firmware OTA.', '升级计划超出允许范围或依赖异常，请使用固件 OTA。'),
+            space: tr('At least 64 MiB of free overlay space required.', '可写分区剩余空间需至少 64 MiB。'),
+            unsupported: tr('Unsupported apk version.', '当前 apk 版本不支持此操作。'),
+            failed: tr('Update incomplete. Check /tmp/c200-ota/apps.log.', '更新未完成，请查看 /tmp/c200-ota/apps.log。')
+        };
+        appButton.onclick = function() {
+            if (!window.confirm(tr('Update installed apps now? DNS, Tailscale and terminal access may disconnect. Use a local connection and keep a backup.',
+                '立即更新已安装的应用？DNS、Tailscale 和终端可能中断，建议在本地网络操作并提前备份。'))) return;
+            appButton.disabled = true;
+            appStatus.textContent = appMessages.checking;
+            return api('apps')().then(function() { window.setTimeout(update, 900); })
+                .catch(function(e) { ui.addNotification(null, E('p', {}, e.message)); return update(); });
+        };
         const time = E('input', {type: 'time', id: 'ota-time', step: '60', required: 'required'});
         const save = E('button', {type: 'button', class: 'btn cbi-button cbi-button-action'},
             tr('Save time', '保存时间'));
@@ -105,6 +128,8 @@ return view.extend({
                 if (request !== generation || saving) return;
                 busy = !!s.busy;
                 save.disabled = busy;
+                appButton.disabled = busy || !s.signed;
+                appStatus.textContent = (appMessages[s.apps] || appMessages.idle) + (s.packages ? ' ' + s.packages : '');
                 if (!dirty && document.activeElement !== time) time.value = s.time;
                 const testing = s.channel === 'test';
                 channel.value = s.channel;
@@ -145,7 +170,11 @@ return view.extend({
                 note, policy, schedule, E('strong', {}, tr('Update status', '更新状态')), status, buttons,
                 E('p', {}, tr('OTA upgrades keep settings. Keep a separate backup off the device.', '仅支持保留配置升级。设备内备份不能替代离线备份。')),
                 E('a', {href: L.url('admin/system/flash')}, tr('Back up settings / Flash manually', '备份配置 / 手动刷写')), ' · ',
-                E('a', {href: base, target: '_blank', rel: 'noopener noreferrer'}, tr('Release notes and previous firmware', '更新记录与历史固件'))
+                E('a', {href: base, target: '_blank', rel: 'noopener noreferrer'}, tr('Release notes and previous firmware', '更新记录与历史固件')),
+                E('h3', {}, tr('App updates', '软件更新')),
+                E('p', {}, tr('Tailscale, AdGuard Home, ttyd and their LuCI plugins. Manual only. Firmware OTA may replace app versions.',
+                    '更新 Tailscale、AdGuard Home、ttyd 及相关管理插件。仅手动触发，固件升级可能覆盖软件版本。')),
+                appButton, appStatus
             ]);
         });
     }

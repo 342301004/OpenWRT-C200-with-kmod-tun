@@ -39,3 +39,9 @@ Open **System → C-200 OTA**. If the verification key is missing, first install
 To install immediately, select **Check for updates → Download and verify → Upgrade and keep settings**. Checking again keeps a verified download for the same release. Switching channels clears pending downloads and resets installation to manual. The installed firmware stays in place. Returning to Stable requires a newer eligible stable release. A pending manual installation pauses scheduled checks until the image is installed or a new check is requested.
 
 OTA preserves settings and restarts the device. Network access will be interrupted. **There is no automatic rollback.** Keep an offline backup even when a local backup exists at `/etc/c200-ota-backup.tgz`.
+
+## Update apps
+
+Open **System → C-200 OTA → Update apps** and confirm from a local connection. Keep a backup. DNS, Tailscale and web terminal access may be interrupted. The button checks the configured apk repositories for installed Tailscale, AdGuard Home, ttyd and their LuCI apps and Chinese translations. It runs only on request. Use firmware OTA for the kernel, system components, iStore and Argon.
+
+The updater requires 64 MiB of free overlay space and a simulated plan containing only upgrades of the selected packages. If blocked, use firmware OTA. Inspect `/tmp/c200-ota/apps.log` and `/tmp/c200-ota/apps.plan` for diagnostics. A failed transaction can leave some packages updated. A later firmware upgrade may replace app versions.
