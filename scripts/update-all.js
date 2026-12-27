@@ -1,0 +1,78 @@
+let c200Free = 0;
+
+function c200Text(en, zh) {
+    return /^zh/i.test(document.documentElement.lang || L.env.lang || '') ? zh : en;
+}
+
+function c200Updates() {
+    const rows = [];
+    for (const name of Object.keys(packages.installed.pkgs).sort()) {
+        const inst = packages.installed.pkgs[name];
+        const avail = packages.available.pkgs[name];
+        if (isPkgInstalled(inst) && avail && compareVersion(avail.version, inst.version) > 0)
+            rows.push({ name, from: inst.version, to: avail.version, bytes: Number(avail.installsize || avail.size || 0) });
+    }
+    return rows;
+}
+
+function c200UpdateAll(ev) {
+    const btn = ev.currentTarget;
+    if (isReadonlyView || btn.disabled) return;
+    const t = c200Text;
+    const rows = c200Updates();
+    const notify = msg => ui.addNotification(null, E('p', {}, [document.createTextNode(msg)]));
+    if (!rows.length) return notify(t('No updates found. Try Update lists first.', '未找到更新，请先刷新软件列表。'));
+    const estimated = rows.reduce((sum, row) => sum + row.bytes, 0);
+    if (c200Free && estimated + 8 * 1024 * 1024 > c200Free)
+        return notify(t('Insufficient disk space for this batch.', '空间不足，无法安装整批更新。'));
+    const names = rows.map(row => row.name).join(' ');
+    const start = rpc.declare({ object: 'c200ota', method: 'upgradeall', params: ['names'], reject: true });
+    const progress = rpc.declare({ object: 'c200ota', method: 'progress', reject: true });
+    const errors = {
+        blocked: t('Package plan blocked. Inspect /tmp/c200-ota/apps.plan. Use firmware OTA for kernel changes.', '依赖或软件包计划异常，请检查 /tmp/c200-ota/apps.plan。内核变更请使用固件升级。'),
+        space: t('At least 64 MiB free overlay space required.', '可写分区至少需要 64 MiB 可用空间。'),
+        busy: t('Package manager busy.', '软件管理器正忙。'),
+        unsupported: t('apk unavailable.', 'apk 不可用。'),
+        failed: t('Some packages may have changed. Check /tmp/c200-ota/apps.log.', '可能有部分软件已更新，请查阅 /tmp/c200-ota/apps.log。')
+    };
+    const unknown = t('Status unknown. Check /tmp/c200-ota/apps.status before retrying.', '状态未知，重试前请检查 /tmp/c200-ota/apps.status。');
+    function finish(message) {
+        ui.hideModal();
+        btn.disabled = false;
+        notify(message);
+        return updateLists();
+    }
+    function run() {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const msg = E('p', {class: 'spinning'}, t('Checking dependencies…', '正在检查依赖…'));
+        ui.showModal(t('Update all', '全部更新'), [msg]);
+        let attempts = 0;
+        function watch(id) {
+            window.setTimeout(function() {
+                progress().then(function(result) {
+                    const parts = (result.state || '').split(' ');
+                    if (++attempts > 600) return finish(unknown);
+                    if (parts[0] !== id)
+                        return attempts < 6 ? watch(id) : finish(unknown);
+                    const state = parts[1];
+                    if (state === 'done') return finish(t('Package updates completed.', '软件包更新完成。'));
+                    if (errors[state]) return finish(errors[state]);
+                    if (!result.busy) return finish(unknown);
+                    if (state === 'installing') msg.textContent = t('Installing packages…', '正在安装软件包…');
+                    watch(id);
+                }, () => finish(unknown));
+            }, 1500);
+        }
+        start(names).then(res => res.id ? watch(res.id) : finish(unknown), () => finish(unknown));
+    }
+    ui.showModal(t('Update all', '全部更新') + ' (' + rows.length + ')', [
+        E('p', {}, t('Includes all pages and hidden matches. System and network updates may interrupt access or break the device. Back up first and use a local connection. No automatic rollback.',
+            '包含所有分页和筛选隐藏的更新。系统和网络组件更新可能导致断网或系统无法启动。请先备份并在本地操作，无法自动回滚。')),
+        E('pre', {style:'max-height:35vh;overflow:auto'}, [document.createTextNode(rows.map(row => row.name + '  ' + row.from + ' → ' + row.to).join('\n'))]),
+        E('div', {class:'button-row'}, [
+            E('button', {type:'button', class:'btn', click: () => ui.hideModal()}, _('Cancel')), ' ',
+            E('button', {type:'button', class:'btn cbi-button-positive', click: run}, t('Update all', '全部更新'))
+        ])
+    ]);
+}
