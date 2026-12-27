@@ -270,6 +270,6 @@ jobs:
               gh release upload c200-test ota.txt ota.sig --clobber
             else
               gh release create c200-test --target "$GITHUB_SHA" --prerelease --latest=false \
-                --title "C-200 test channel" --notes "Signed index for manual test updates." ota.txt ota.sig
+                --title "C-200 Beta channel" --notes "Signed index for manual Beta updates." ota.txt ota.sig
             fi
           fi

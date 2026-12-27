@@ -1,5 +1,6 @@
 """Adapt a checked-out upstream Arista port for the C-200 firmware."""
 import os
+import shlex
 from pathlib import Path
 
 seed = Path("main/config/ipq60xx.seed")
@@ -66,6 +67,11 @@ if [ "$missing" != 0 ]; then
     grep -A20 'config PACKAGE_luci-app-store$' tmp/.config-package.in || true
     exit 1
 fi''')
+
+# Run after feeds are installed and before the package gets compiled.
+patcher = shlex.quote(str(Path(__file__).resolve().with_name("software.py")))
+before('# 6. configure and build',
+       f"python3 {patcher} feeds/luci/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js || exit 1")
 
 kept = [line for line in lines if not managed(line)]
 for key, value in options.items():

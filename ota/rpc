@@ -1,6 +1,6 @@
 #!/bin/sh
 case "$1" in
-list) echo '{"status":{},"apps":{},"check":{},"prepare":{},"apply":{"run":"String"},"auto":{},"manual":{},"stable":{},"test":{},"schedule":{"time":"String"}}';;
+list) echo '{"status":{},"upgradeall":{"names":"String"},"progress":{},"check":{},"prepare":{},"apply":{"run":"String"},"auto":{},"manual":{},"stable":{},"test":{},"schedule":{"time":"String"}}';;
 call)
     read -r input
     dir=/tmp/c200-ota
@@ -14,8 +14,6 @@ call)
         json_add_string installed "$(cat /usr/share/c200-ota/channel)"
         json_add_string time "$(/usr/share/c200-ota/schedule get)"
         json_add_string mode "$(uci -q get c200ota.main.mode || echo manual)"
-        json_add_string apps "$(cat "$dir/apps.status" 2>/dev/null || echo idle)"
-        json_add_string packages "$(cat "$dir/apps.names" 2>/dev/null || true)"
         json_add_string ready "$(cat "$dir/ready" 2>/dev/null)"
         json_add_string message "$(cat "$dir/status" 2>/dev/null || echo 尚未检查)"
         json_add_boolean busy "$([ -d "$dir/lock" ] && echo 1 || echo 0)"
@@ -31,7 +29,22 @@ call)
         /usr/sbin/c200-ota "$2" >/dev/null 2>&1 || exit 1
         echo '{}'
         exit 0;;
-    apps|check|prepare) set -- "$2";;
+    progress)
+        . /usr/share/libubox/jshn.sh
+        json_init
+        json_add_string state "$(cat "$dir/apps.status" 2>/dev/null || echo idle)"
+        json_add_boolean busy "$([ -d "$dir/lock" ] && echo 1 || echo 0)"
+        json_dump
+        exit 0;;
+    upgradeall)
+        names=$(jsonfilter -s "$input" -e '@.names') || exit 1
+        [ "${#names}" -le 32768 ] && [ ! -d "$dir/lock" ] || exit 1
+        case "$names" in ''|*[!a-zA-Z0-9_+.\ -]*|[-.\ ]*|*' -'*|*' .'*) exit 1;; esac
+        read -r id < /proc/sys/kernel/random/uuid || exit 1
+        start-stop-daemon -S -b -x /usr/sbin/c200-ota -- apps "$id" "$names" </dev/null >/dev/null 2>&1 || exit 1
+        printf '{"id":"%s"}\n' "$id"
+        exit 0;;
+    check|prepare) set -- "$2";;
     apply) run=$(jsonfilter -s "$input" -e '@.run')
         case "$run" in ''|*[!0-9]*) exit 1;; esac
         set -- apply "$run";;

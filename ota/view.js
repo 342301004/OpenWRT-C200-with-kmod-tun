@@ -20,7 +20,7 @@ const messages = {
     '当前已是最新版本': 'Firmware is up to date.',
     '正在检查签名版本': 'Checking for signed updates…',
     '无法获取发布信息，请检查网络和系统时间': 'Cannot fetch release details. Check connectivity and the system clock.',
-    '无法获取测试版，请确认已发布并检查网络': 'Test release unavailable. Check publication and connectivity.',
+    '无法获取 Beta 版，请确认已发布并检查网络': 'Beta release unavailable. Check publication and connectivity.',
     '固件 SHA-256 校验失败': 'Firmware SHA-256 verification failed.',
     'OpenWrt 兼容性校验失败，禁止强刷': 'OpenWrt compatibility check failed. Do not force the upgrade.',
     '临时空间不足 96 MiB': 'More than 96 MiB of temporary space is required.',
@@ -49,13 +49,13 @@ return view.extend({
         const info = E('p'), status = E('p'), policy = E('p'), buttons = E('div');
         const channel = E('select', {id: 'ota-channel'}, [
             E('option', {value: 'stable'}, tr('Stable (main)', '正式版（main）')),
-            E('option', {value: 'test'}, tr('Test (test)', '测试版（test）'))
+            E('option', {value: 'test'}, tr('Beta', 'Beta（测试版）'))
         ]);
         const note = E('p');
         channel.onchange = function() {
             const next = channel.value;
-            if (!window.confirm(tr('Switch channel? This clears any pending download and sets installation to manual. Installed firmware will stay unchanged. Test builds may be unstable. OTA cannot downgrade.',
-                '切换通道将清除待安装的固件，改为手动安装。当前固件保持不变。测试版可能不稳定，OTA 不支持降级。'))) {
+            if (!window.confirm(tr('Switch channel? This clears any pending download and sets installation to manual. Installed firmware will stay unchanged. Beta builds may be unstable. OTA cannot downgrade.',
+                '切换通道将清除待安装的固件，改为手动安装。当前固件保持不变。Beta 版可能不稳定，OTA 不支持降级。'))) {
                 channel.value = next === 'test' ? 'stable' : 'test';
                 return;
             }
@@ -69,29 +69,6 @@ return view.extend({
                 saving = false;
                 return update();
             });
-        };
-        const appStatus = E('p', {role: 'status'});
-        const appButton = E('button', {type: 'button', class: 'btn cbi-button cbi-button-action'},
-            tr('Update apps', '一键更新软件'));
-        const appMessages = {
-            idle: tr('No checks yet.', '尚未检查'),
-            checking: tr('Refreshing package lists and checking dependencies…', '正在刷新软件源并检查依赖…'),
-            installing: tr('Installing…', '正在安装…'),
-            done: tr('Packages updated.', '软件包已更新。'),
-            current: tr('No supported updates in configured feeds.', '当前软件源中没有可用的应用更新。'),
-            feeds: tr('Package list refresh failed.', '软件源刷新失败。'),
-            blocked: tr('Upgrade plan blocked. Use firmware OTA.', '升级计划超出允许范围或依赖异常，请使用固件 OTA。'),
-            space: tr('At least 64 MiB of free overlay space required.', '可写分区剩余空间需至少 64 MiB。'),
-            unsupported: tr('Unsupported apk version.', '当前 apk 版本不支持此操作。'),
-            failed: tr('Update incomplete. Check /tmp/c200-ota/apps.log.', '更新未完成，请查看 /tmp/c200-ota/apps.log。')
-        };
-        appButton.onclick = function() {
-            if (!window.confirm(tr('Update installed apps now? DNS, Tailscale and terminal access may disconnect. Use a local connection and keep a backup.',
-                '立即更新已安装的应用？DNS、Tailscale 和终端可能中断，建议在本地网络操作并提前备份。'))) return;
-            appButton.disabled = true;
-            appStatus.textContent = appMessages.checking;
-            return api('apps')().then(function() { window.setTimeout(update, 900); })
-                .catch(function(e) { ui.addNotification(null, E('p', {}, e.message)); return update(); });
         };
         const time = E('input', {type: 'time', id: 'ota-time', step: '60', required: 'required'});
         const save = E('button', {type: 'button', class: 'btn cbi-button cbi-button-action'},
@@ -128,15 +105,13 @@ return view.extend({
                 if (request !== generation || saving) return;
                 busy = !!s.busy;
                 save.disabled = busy;
-                appButton.disabled = busy || !s.signed;
-                appStatus.textContent = (appMessages[s.apps] || appMessages.idle) + (s.packages ? ' ' + s.packages : '');
                 if (!dirty && document.activeElement !== time) time.value = s.time;
                 const testing = s.channel === 'test';
                 channel.value = s.channel;
                 channel.disabled = busy;
-                note.textContent = testing ? tr('Test builds require manual confirmation. Returning to Stable waits for a newer stable build.', '测试版仅手动安装。切回正式版后，需要等待更新的正式固件。') : '';
+                note.textContent = testing ? tr('Beta builds require manual confirmation. Returning to Stable waits for a newer stable build.', 'Beta 版仅手动安装。切回正式版后，需要等待更新的正式固件。') : '';
                 info.textContent = tr('Current firmware  ', '当前固件  ') + s.current +
-                    (s.installed === 'test' ? tr(' (test)', '（测试版）') : tr(' (stable)', '（正式版）'));
+                    (s.installed === 'test' ? tr(' (Beta)', '（Beta 版）') : tr(' (stable)', '（正式版）'));
                 status.textContent = s.signed ? localize(s.message) : localize('未内置验证公钥，请手动安装已签名版本');
                 policy.textContent = (!testing && s.mode === 'auto'
                     ? tr('Check and install automatically at %s daily (device time).', '每天 %s 检查并自动安装（设备本地时间）')
@@ -170,11 +145,7 @@ return view.extend({
                 note, policy, schedule, E('strong', {}, tr('Update status', '更新状态')), status, buttons,
                 E('p', {}, tr('OTA upgrades keep settings. Keep a separate backup off the device.', '仅支持保留配置升级。设备内备份不能替代离线备份。')),
                 E('a', {href: L.url('admin/system/flash')}, tr('Back up settings / Flash manually', '备份配置 / 手动刷写')), ' · ',
-                E('a', {href: base, target: '_blank', rel: 'noopener noreferrer'}, tr('Release notes and previous firmware', '更新记录与历史固件')),
-                E('h3', {}, tr('App updates', '软件更新')),
-                E('p', {}, tr('Tailscale, AdGuard Home, ttyd and their LuCI plugins. Manual only. Firmware OTA may replace app versions.',
-                    '更新 Tailscale、AdGuard Home、ttyd 及相关管理插件。仅手动触发，固件升级可能覆盖软件版本。')),
-                appButton, appStatus
+                E('a', {href: base, target: '_blank', rel: 'noopener noreferrer'}, tr('Release notes and previous firmware', '更新记录与历史固件'))
             ]);
         });
     }
