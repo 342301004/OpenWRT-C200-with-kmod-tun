@@ -32,7 +32,7 @@ Open **System → C-200 OTA**. If the verification key is missing, first install
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| Update channel | Stable (main) | Test (test) uses signed pre-releases and requires manual installation. |
+| Update channel | Stable (main) | Beta uses signed pre-releases and requires manual installation. |
 | Daily check time | 00:00 | Uses device local time. Check the time zone, choose a time and select **Save time**. |
 | Installation | Manual confirmation | Select **Enable automatic installation** to install verified releases during the daily check. |
 
