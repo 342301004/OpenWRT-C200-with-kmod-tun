@@ -50,22 +50,22 @@ if grep -qx 'PKG_VERSION:=1[.]7[.]7' "$ttyd_dir/Makefile" && grep -qx 'PKG_RELEA
 TTYD_FIX
     sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=2/' "$ttyd_dir/Makefile"
 fi''')
+patcher = shlex.quote(str(Path(__file__).resolve().with_name("software.py")))
 before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
 ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
 ./scripts/feeds install xz tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
 git clone https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
 git -C package/luci-theme-argon checkout --detach "$ARGON_REV"
 test "$(git -C package/luci-theme-argon rev-parse HEAD)" = "$ARGON_REV"
-# Record the exact per-device package list before OpenWrt strips package metadata.
+# Verify the prepared C-200 rootfs alongside its pre-strip package manifest.
 python3 - <<'CAPTURE'
 from pathlib import Path
 mk = Path("include/image.mk")
 data = mk.read_text()
 anchor = "\t$(call package_manifest,$(mkfs_cur_target_dir),1) > $(mkfs_cur_target_dir).manifest"
-if data.count(anchor) != 1:
-    raise SystemExit("Unexpected per-device manifest recipe in include/image.mk")
 ready = "\t$(call prepare_rootfs,$(mkfs_cur_target_dir),$(TOPDIR)/files)"
-if data.count(anchor + "\n" + ready) != 1:
+recipe = anchor + "\n" + ready
+if data.count(anchor) != 1 or data.count(recipe) != 1:
     raise SystemExit("Unexpected rootfs preparation order")
 verify = """\t@if [ -n "$(ROOTFS_ID/arista_c-200)" ] && [ "$*" = "$(ROOTFS_ID/arista_c-200)" ]; then \\
 \t\tset -e; root="$(mkfs_cur_target_dir)"; \\
@@ -76,14 +76,22 @@ verify = """\t@if [ -n "$(ROOTFS_ID/arista_c-200)" ] && [ "$*" = "$(ROOTFS_ID/ar
 \t\ttest -x "$$root/usr/share/c200-ota/apps"; \\
 \t\tcp "$$root.manifest" "$(TOPDIR)/c200-rootfs.manifest"; \\
 \tfi"""
-mk.write_text(data.replace(ready, ready + "\n" + verify))
+mk.write_text(data.replace(recipe, recipe + "\n" + verify))
 CAPTURE
 # Only change the shipped ttyd default. Restored settings take precedence.
-cfg=feeds/packages/utils/ttyd/files/ttyd.config
+cfg="$ttyd_dir/files/ttyd.config"
 grep -qx 'config ttyd' "$cfg"
 sed -i '/^config ttyd$/a\    option enable 0' "$cfg"
 grep -q 'option enable 0' "$cfg"
-''')
+''' + f"""pm=feeds/luci/applications/luci-app-package-manager
+view="$pm/htdocs/luci-static/resources/view"
+menu="$pm/root/usr/share/luci/menu.d/luci-app-package-manager.json"
+python3 {patcher} "$view/package-manager.js"
+# Use a fresh module URL even when the pinned LuCI version stays the same.
+mv "$view/package-manager.js" "$view/package-manager-c200.js"
+sed -i -E 's/("path"[[:space:]]*:[[:space:]]*)"package-manager"/\\1"package-manager-c200"/' "$menu"
+grep -Fq 'package-manager-c200' "$menu"
+""")
 before('O=bin/targets/$TARGET/$PROFILE', r'''if ! grep -Fxq 'CONFIG_PACKAGE_luci-app-store=y' .config; then
     echo "Retrying iStore selection after dependency resolution"
     sed -i -e '/^CONFIG_PACKAGE_luci-app-store=/d' -e '/^# CONFIG_PACKAGE_luci-app-store is not set$/d' .config
@@ -99,18 +107,6 @@ if [ "$missing" != 0 ]; then
     grep -A20 'config PACKAGE_luci-app-store$' tmp/.config-package.in || true
     exit 1
 fi''')
-
-# Run after feeds are installed and before the package gets compiled.
-patcher = shlex.quote(str(Path(__file__).resolve().with_name("software.py")))
-before('# 6. configure and build',
-       f"""pm=feeds/luci/applications/luci-app-package-manager
-view="$pm/htdocs/luci-static/resources/view"
-menu="$pm/root/usr/share/luci/menu.d/luci-app-package-manager.json"
-python3 {patcher} "$view/package-manager.js" || exit 1
-# Use a fresh module URL even when the pinned LuCI version stays the same.
-mv "$view/package-manager.js" "$view/package-manager-c200.js"
-sed -i -E 's/("path"[[:space:]]*:[[:space:]]*)"package-manager"/\\1"package-manager-c200"/' "$menu"
-grep -Fq 'package-manager-c200' "$menu" || exit 1""")
 
 kept = [line for line in lines if not managed(line)]
 for key, value in options.items():
