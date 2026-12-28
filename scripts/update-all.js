@@ -19,9 +19,16 @@ function c200UpdateAll(ev) {
     const btn = ev.currentTarget;
     if (isReadonlyView || btn.disabled) return;
     const t = c200Text;
-    const rows = c200Updates();
+    const rows = [], skipped = [];
+    for (const row of c200Updates()) {
+        if (row.name === 'kernel' || row.name.startsWith('kmod-'))
+            skipped.push(row.name);
+        else
+            rows.push(row);
+    }
+    const notice = t('Skipped for firmware OTA', '已跳过，请通过固件 OTA 更新') + ' (' + skipped.length + ') — ' + skipped.join(', ');
     const notify = msg => ui.addNotification(null, E('p', {}, [document.createTextNode(msg)]));
-    if (!rows.length) return notify(t('No updates found. Try Update lists first.', '未找到更新，请先刷新软件列表。'));
+    if (!rows.length) return notify(skipped.length ? notice : t('No updates found. Try Update lists first.', '未找到更新，请先刷新软件列表。'));
     const estimated = rows.reduce((sum, row) => sum + row.bytes, 0);
     if (c200Free && estimated + 8 * 1024 * 1024 > c200Free)
         return notify(t('Insufficient disk space for this batch.', '空间不足，无法安装整批更新。'));
@@ -29,6 +36,7 @@ function c200UpdateAll(ev) {
     const start = rpc.declare({ object: 'c200ota', method: 'upgradeall', params: ['names'], reject: true });
     const progress = rpc.declare({ object: 'c200ota', method: 'progress', reject: true });
     const errors = {
+        protected: t('Kernel packages require firmware OTA. Reload Software before retrying.', '内核包需要固件 OTA，请刷新软件页面后重试。'),
         blocked: t('Package plan blocked. Inspect /tmp/c200-ota/apps.plan. Use firmware OTA for kernel changes.', '依赖或软件包计划异常，请检查 /tmp/c200-ota/apps.plan。内核变更请使用固件升级。'),
         space: t('At least 64 MiB free overlay space required.', '可写分区至少需要 64 MiB 可用空间。'),
         busy: t('Package manager busy.', '软件管理器正忙。'),
@@ -69,6 +77,7 @@ function c200UpdateAll(ev) {
     ui.showModal(t('Update all', '全部更新') + ' (' + rows.length + ')', [
         E('p', {}, t('Includes all pages and hidden matches. System and network updates may interrupt access or break the device. Back up first and use a local connection. No automatic rollback.',
             '包含所有分页和筛选隐藏的更新。系统和网络组件更新可能导致断网或系统无法启动。请先备份并在本地操作，无法自动回滚。')),
+        ...(skipped.length ? [E('p', {style:'overflow-wrap:anywhere'}, [document.createTextNode(notice)])] : []),
         E('pre', {style:'max-height:35vh;overflow:auto'}, [document.createTextNode(rows.map(row => row.name + '  ' + row.from + ' → ' + row.to).join('\n'))]),
         E('div', {class:'button-row'}, [
             E('button', {type:'button', class:'btn', click: () => ui.hideModal()}, _('Cancel')), ' ',
