@@ -12,13 +12,15 @@ report() {
 }
 stop() { report "$1"; exit 1; }
 exec > apps.log 2>&1
+rm -f apps.plan
 report checking
 command -v apk >/dev/null || stop unsupported
 set -- $names
 [ "$#" -gt 0 ] || stop blocked
 for name do
     case "$name" in
-        kernel|[-.]*|*[!a-zA-Z0-9_+.-]*) echo "Unsupported: $name"; stop blocked;;
+        kernel|kmod-*) echo "Firmware OTA required: $name"; stop protected;;
+        [-.]*|*[!a-zA-Z0-9_+.-]*) echo "Unsupported: $name"; stop blocked;;
     esac
 done
 # Match LuCI's single-package operation and use the existing indexes.
