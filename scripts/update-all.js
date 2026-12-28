@@ -19,6 +19,36 @@ function c200UpdateAll(ev) {
     const btn = ev.currentTarget;
     if (isReadonlyView || btn.disabled) return;
     const t = c200Text;
+    const notify = msg => ui.addNotification(null, E('p', {}, [document.createTextNode(msg)]));
+    const msg = E('p', {class:'spinning'}, t('Updating package lists…', '正在刷新软件源…'));
+    btn.disabled = true;
+    ui.showModal(t('Update all', '全部更新'), [msg]);
+
+    // Run the same command as Update lists, then await both indexes before comparing.
+    return Promise.resolve().then(() =>
+        fs.exec_direct('/usr/libexec/package-manager-call', ['update'], 'json')
+    ).then(res => {
+        if (!res || res.code !== 0)
+            throw new Error(res && res.stderr || t('Package index update failed.', '软件源刷新失败。'));
+        msg.textContent = t('Checking for updates…', '正在检查更新…');
+        return downloadLists();
+    }).then(data => {
+        if (!data[1] || !data[2])
+            throw new Error(t('Empty package list.', '软件列表为空。'));
+        return updateLists(data);
+    }).then(() => {
+        if (!Object.keys(packages.available.pkgs).length || !Object.keys(packages.installed.pkgs).length)
+            throw new Error(t('Could not read package lists.', '无法读取软件列表。'));
+    }).finally(() => {
+        ui.hideModal();
+        btn.disabled = false;
+    }).then(() => c200ReviewUpdates(btn, notify), err =>
+        notify(t('Refresh failed. No packages installed. ', '刷新失败，未安装任何软件包。') + err.message)
+    );
+}
+
+function c200ReviewUpdates(btn, notify) {
+    const t = c200Text;
     const rows = [], skipped = [];
     for (const row of c200Updates()) {
         if (row.name === 'kernel' || row.name.startsWith('kmod-'))
@@ -27,8 +57,7 @@ function c200UpdateAll(ev) {
             rows.push(row);
     }
     const notice = t('Skipped for firmware OTA', '已跳过，请通过固件 OTA 更新') + ' (' + skipped.length + ') — ' + skipped.join(', ');
-    const notify = msg => ui.addNotification(null, E('p', {}, [document.createTextNode(msg)]));
-    if (!rows.length) return notify(skipped.length ? notice : t('No updates found. Try Update lists first.', '未找到更新，请先刷新软件列表。'));
+    if (!rows.length) return notify(skipped.length ? notice : t('Package lists refreshed. No updates found.', '软件列表已刷新，未找到更新。'));
     const estimated = rows.reduce((sum, row) => sum + row.bytes, 0);
     if (c200Free && estimated + 8 * 1024 * 1024 > c200Free)
         return notify(t('Insufficient disk space for this batch.', '空间不足，无法安装整批更新。'));
