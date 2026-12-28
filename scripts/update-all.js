@@ -37,7 +37,9 @@ function c200UpdateAll(ev) {
     const progress = rpc.declare({ object: 'c200ota', method: 'progress', reject: true });
     const errors = {
         protected: t('Kernel packages require firmware OTA. Reload Software before retrying.', '内核包需要固件 OTA，请刷新软件页面后重试。'),
-        blocked: t('Package plan blocked. Inspect /tmp/c200-ota/apps.plan. Use firmware OTA for kernel changes.', '依赖或软件包计划异常，请检查 /tmp/c200-ota/apps.plan。内核变更请使用固件升级。'),
+        blocked: t('Unexpected package operation or dependency. Check /tmp/c200-ota/apps.plan.', '依赖或软件包计划异常，请检查 /tmp/c200-ota/apps.plan。内核变更请使用固件升级。'),
+        simulation: t('APK simulation failed. Check apps.plan or apps.recheck in /tmp/c200-ota.', 'APK 模拟失败，请检查 /tmp/c200-ota 下的 apps.plan 或 apps.recheck。'),
+        changed: t('Package plan changed on recheck. Nothing installed.', '复核时更新计划发生变化，未执行安装。'),
         space: t('At least 64 MiB free overlay space required.', '可写分区至少需要 64 MiB 可用空间。'),
         busy: t('Package manager busy.', '软件管理器正忙。'),
         unsupported: t('apk unavailable.', 'apk 不可用。'),
@@ -64,8 +66,12 @@ function c200UpdateAll(ev) {
                     if (parts[0] !== id)
                         return attempts < 6 ? watch(id) : finish(unknown);
                     const state = parts[1];
-                    if (state === 'done') return finish(t('Package updates completed.', '软件包更新完成。'));
-                    if (errors[state]) return finish(errors[state]);
+                    const detail = parts.slice(2).join(' ').trim();
+                    if (state === 'blocked') return finish(errors.blocked + (detail ? ' ' + detail : ''));
+                    const skippedText = detail ? t(' Omitted by APK: ', ' APK 未计划升级的包：') + detail : '';
+                    if (state === 'unchanged') return finish(t('No packages to upgrade.', '没有可升级的软件包。') + skippedText);
+                    if (state === 'done') return finish(t('Package updates completed.', '软件包更新完成。') + skippedText);
+                    if (errors[state]) return finish(errors[state] + skippedText);
                     if (!result.busy) return finish(unknown);
                     if (state === 'installing') msg.textContent = t('Installing packages…', '正在安装软件包…');
                     watch(id);

@@ -55,6 +55,14 @@ test "$1" = upgrade && test "$2" = --cache-max-age || exit 1
 shift 3
 if [ "$1" = --simulate ]; then
     shift
+    case "$SCENARIO" in
+        none) echo 'OK: 100 packages'; exit 0;;
+        omitted|changed)
+            if [ "$1" = omitted ]; then shift
+            elif [ "$SCENARIO" = changed ]; then echo '(1/1) Removing libc'; exit 0
+            fi
+            SCENARIO=abi;;
+    esac
     n=$#
     case "$SCENARIO" in abi|wrong|unrelated) n=$((n+1));; esac
     i=0
@@ -78,7 +86,7 @@ if [ "$1" = --simulate ]; then
     esac
     echo 'OK: 100 packages'
 else
-    if [ "$SCENARIO" = abi ]; then test "$#" = 96; else test "$#" = 99; fi
+    if [ "$SCENARIO" = abi ] || [ "$SCENARIO" = omitted ]; then test "$#" = 96; else test "$#" = 99; fi
     echo "$*" >> attempted
     [ "$SCENARIO" != failure ]
 fi
@@ -91,9 +99,9 @@ run() {
     rc=0
     sh updater job "$4" || rc=$?
     test "$rc" = "$3"
-    grep -qx "job $2" apps.status
+    test "$(cut -d " " -f 1,2 apps.status)" = "job $2"
 }
-run conflict blocked 1 "$names"
+run conflict simulation 1 "$names"
 run unsafe blocked 1 "$names"
 run indirect blocked 1 "$names"
 run extra blocked 1 "$names"
@@ -108,7 +116,16 @@ run wrong blocked 1 "$abi_names"
 run unrelated blocked 1 "$names"
 run kmod blocked 1 "$names"
 run downgrade blocked 1 "$names"
+grep -qx 'job blocked libc' apps.status
+run none unchanged 0 "one two"
+grep -qx 'job unchanged one two' apps.status
+run changed changed 1 "omitted $abi_names"
 test ! -f attempted
+run omitted done 0 "omitted $abi_names"
+grep -qx 'job done omitted' apps.status
+test "$(cat attempted)" = "$abi_names"
+cmp apps.plan apps.recheck
+rm attempted
 run abi done 0 "$abi_names"
 test "$(cat attempted)" = "$abi_names"
 rm attempted

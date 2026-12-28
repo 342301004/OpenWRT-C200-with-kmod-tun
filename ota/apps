@@ -5,14 +5,15 @@ export LC_ALL=C
 umask 077
 id=$1
 names=$2
+detail=
 report() {
-    printf '%s %s\n' "$id" "$1" > apps.status.new
+    printf '%s %s\n' "$id" "$1${detail:+ $detail}" > apps.status.new
     mv apps.status.new apps.status
     logger -t c200-apps "$1"
 }
 stop() { report "$1"; exit 1; }
 exec > apps.log 2>&1
-rm -f apps.plan
+rm -f apps.plan apps.selected apps.skipped apps.recheck apps.reason
 report checking
 command -v apk >/dev/null || stop unsupported
 set -- $names
@@ -28,15 +29,20 @@ done
 exec 9>/tmp/ipkg.lock
 flock -n 9 || stop busy
 [ "$(df -k /overlay | awk 'END{print $4}')" -ge 65536 ] || stop space
-apk upgrade --cache-max-age 1440 --simulate "$@" > apps.plan 2>&1 || stop blocked
+simulate() {
+    apk upgrade --cache-max-age 1440 --simulate "$@"
+}
+simulate "$@" > apps.plan 2>&1 || stop simulation
 # apk pads the first counter for batches of ten or more.
 awk -v names="$*" '
 BEGIN { n=split(names,a," "); for(i=1;i<=n;i++) want[a[i]]=1 }
-/^[[:space:]]*$/ || /^OK:/ {next}
+/^[[:space:]]*$/ {next}
+/^OK:/ {ok=1; next}
+ok {bad=1; next}
 { sub(/^\([[:space:]]+/, "(") }
 $1 ~ /^\([0-9]+\/[0-9]+\)$/ && $2=="Upgrading" && want[$3]==1 {
     if ($3=="ubus" && NF==6 && $5=="->") target=$6
-    delete want[$3]; next
+    want[$3]=2; next
 }
 # A dated libubus may be added alongside its matching ubus upgrade.
 $1 ~ /^\([0-9]+\/[0-9]+\)$/ && $2=="Installing" && !lib && NF==4 &&
@@ -47,9 +53,32 @@ $4 ~ /^\([0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9][a-zA-Z0-9_.+~-]*\)$/ {
     gsub(/\./,"",date)
     if ($3==("libubus" date)) next
 }
-{bad=1}
-END {for (k in want) bad=1; exit (bad || (lib && lib!=target))}
-' apps.plan || stop blocked
+{
+    if (!bad && $3 ~ /^[a-zA-Z0-9_+.-]+$/) print $3 > "apps.reason"
+    bad=1
+}
+END {
+    if (bad || !ok || (lib && lib!=target)) exit 1
+    for (i=1;i<=n;i++) {
+        if (want[a[i]]==2) print a[i] > "apps.selected"
+        else print a[i] > "apps.skipped"
+    }
+}
+' apps.plan || {
+    if [ -s apps.reason ]; then read -r detail < apps.reason; fi
+    stop blocked
+}
+if [ -s apps.skipped ]; then
+    detail=$(awk '{printf "%s%s", (NR>1 ? " " : ""), $0}' apps.skipped)
+    [ -s apps.selected ] || { report unchanged; exit 0; }
+    # Only commit the reduced request if apk produces the same verified transaction.
+    set -- $(cat apps.selected)
+    [ "$#" -gt 0 ] || stop blocked
+    simulate "$@" > apps.recheck 2>&1 || stop simulation
+    before=$(sha256sum < apps.plan) || stop changed
+    after=$(sha256sum < apps.recheck) || stop changed
+    [ "$before" = "$after" ] || stop changed
+fi
 report installing
 apk upgrade --cache-max-age 1440 "$@" || stop failed
 report done
