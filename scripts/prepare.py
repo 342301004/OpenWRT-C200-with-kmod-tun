@@ -29,6 +29,27 @@ def before(marker, body):
 script = Path("main/build-main.sh")
 source = script.read_text()
 before('./scripts/feeds update -a', r'''echo "src-git istore https://github.com/istoreos/istore.git^${STORE_REV}" >> feeds.conf''')
+# Backport openwrt/packages@44a872e before indexing the pinned package feed.
+before('./scripts/feeds update -i', r'''ttyd_dir=feeds/packages/utils/ttyd
+if grep -qx 'PKG_VERSION:=1[.]7[.]7' "$ttyd_dir/Makefile" && grep -qx 'PKG_RELEASE:=1' "$ttyd_dir/Makefile"; then
+    mkdir -p "$ttyd_dir/patches"
+    fix="$ttyd_dir/patches/110-run-libuv-loop-directly.patch"
+    test ! -e "$fix" || exit 1
+    cat > "$fix" <<'TTYD_FIX'
+--- a/src/server.c
++++ b/src/server.c
+@@ -610,7 +610,7 @@ int main(int argc, char **argv) {
+     uv_signal_start(&signals[i], signal_cb, sig_nums[i]);
+   }
+ 
+-  lws_service(context, 0);
++  uv_run(server->loop, UV_RUN_DEFAULT);
+ 
+   for (int i = 0; i < sig_count; i++) {
+     uv_signal_stop(&signals[i]);
+TTYD_FIX
+    sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=2/' "$ttyd_dir/Makefile"
+fi''')
 before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
 ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
 ./scripts/feeds install xz tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
@@ -43,8 +64,19 @@ data = mk.read_text()
 anchor = "\t$(call package_manifest,$(mkfs_cur_target_dir),1) > $(mkfs_cur_target_dir).manifest"
 if data.count(anchor) != 1:
     raise SystemExit("Unexpected per-device manifest recipe in include/image.mk")
-copy = '\t@if [ -n "$(ROOTFS_ID/arista_c-200)" ] && [ "$*" = "$(ROOTFS_ID/arista_c-200)" ]; then cp "$(mkfs_cur_target_dir).manifest" "$(TOPDIR)/c200-rootfs.manifest"; fi'
-mk.write_text(data.replace(anchor, anchor + "\n" + copy))
+ready = "\t$(call prepare_rootfs,$(mkfs_cur_target_dir),$(TOPDIR)/files)"
+if data.count(anchor + "\n" + ready) != 1:
+    raise SystemExit("Unexpected rootfs preparation order")
+verify = """\t@if [ -n "$(ROOTFS_ID/arista_c-200)" ] && [ "$*" = "$(ROOTFS_ID/arista_c-200)" ]; then \\
+\t\tset -e; root="$(mkfs_cur_target_dir)"; \\
+\t\tgrep -E '^ttyd - ' "$$root.manifest"; \\
+\t\tif grep -Eq '^ttyd - 1[.]7[.]7-r1([[:space:]]|$$)' "$$root.manifest"; then echo "Unpatched ttyd"; exit 1; fi; \\
+\t\tgrep -Fq 'package-manager-c200' "$$root/usr/share/luci/menu.d/luci-app-package-manager.json"; \\
+\t\tgrep -Fq 'Update all' "$$root/www/luci-static/resources/view/package-manager-c200.js"; \\
+\t\ttest -x "$$root/usr/share/c200-ota/apps"; \\
+\t\tcp "$$root.manifest" "$(TOPDIR)/c200-rootfs.manifest"; \\
+\tfi"""
+mk.write_text(data.replace(ready, ready + "\n" + verify))
 CAPTURE
 # Only change the shipped ttyd default. Restored settings take precedence.
 cfg=feeds/packages/utils/ttyd/files/ttyd.config
@@ -71,7 +103,14 @@ fi''')
 # Run after feeds are installed and before the package gets compiled.
 patcher = shlex.quote(str(Path(__file__).resolve().with_name("software.py")))
 before('# 6. configure and build',
-       f"python3 {patcher} feeds/luci/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js || exit 1")
+       f"""pm=feeds/luci/applications/luci-app-package-manager
+view="$pm/htdocs/luci-static/resources/view"
+menu="$pm/root/usr/share/luci/menu.d/luci-app-package-manager.json"
+python3 {patcher} "$view/package-manager.js" || exit 1
+# Use a fresh module URL even when the pinned LuCI version stays the same.
+mv "$view/package-manager.js" "$view/package-manager-c200.js"
+sed -i -E 's/("path"[[:space:]]*:[[:space:]]*)"package-manager"/\\1"package-manager-c200"/' "$menu"
+grep -Fq 'package-manager-c200' "$menu" || exit 1""")
 
 kept = [line for line in lines if not managed(line)]
 for key, value in options.items():
