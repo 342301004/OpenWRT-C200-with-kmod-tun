@@ -1,4 +1,5 @@
 """Adapt a checked-out upstream Arista port for the C-200 firmware."""
+import hashlib
 import os
 import shlex
 from pathlib import Path
@@ -50,7 +51,10 @@ if grep -qx 'PKG_VERSION:=1[.]7[.]7' "$ttyd_dir/Makefile" && grep -qx 'PKG_RELEA
 TTYD_FIX
     sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=2/' "$ttyd_dir/Makefile"
 fi''')
-patcher = shlex.quote(str(Path(__file__).resolve().with_name("software.py")))
+scripts = Path(__file__).resolve().parent
+patcher = shlex.quote(str(scripts / "software.py"))
+# Invalidate the browser cache when the embedded Software action changes.
+version = hashlib.sha256((scripts / "update-all.js").read_bytes()).hexdigest()[:12]
 before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
 ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
 ./scripts/feeds install xz tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
@@ -71,8 +75,8 @@ verify = """\t@if [ -n "$(ROOTFS_ID/arista_c-200)" ] && [ "$*" = "$(ROOTFS_ID/ar
 \t\tset -e; root="$(mkfs_cur_target_dir)"; \\
 \t\tgrep -E '^ttyd - ' "$$root.manifest"; \\
 \t\tif grep -Eq '^ttyd - 1[.]7[.]7-r1([[:space:]]|$$)' "$$root.manifest"; then echo "Unpatched ttyd"; exit 1; fi; \\
-\t\tgrep -Fq 'package-manager-c200' "$$root/usr/share/luci/menu.d/luci-app-package-manager.json"; \\
-\t\tgrep -Fq 'Update all' "$$root/www/luci-static/resources/view/package-manager-c200.js"; \\
+\t\tgrep -Fq 'package-manager-c200-{version}' "$$root/usr/share/luci/menu.d/luci-app-package-manager.json"; \\
+\t\tgrep -Fq 'Update all' "$$root/www/luci-static/resources/view/package-manager-c200-{version}.js"; \\
 \t\ttest -x "$$root/usr/share/c200-ota/apps"; \\
 \t\tcp "$$root.manifest" "$(TOPDIR)/c200-rootfs.manifest"; \\
 \tfi"""
@@ -83,14 +87,14 @@ cfg="$ttyd_dir/files/ttyd.config"
 grep -qx 'config ttyd' "$cfg"
 sed -i '/^config ttyd$/a\    option enable 0' "$cfg"
 grep -q 'option enable 0' "$cfg"
-''' + f"""pm=feeds/luci/applications/luci-app-package-manager
+'''.replace('{version}', version) + f"""pm=feeds/luci/applications/luci-app-package-manager
 view="$pm/htdocs/luci-static/resources/view"
 menu="$pm/root/usr/share/luci/menu.d/luci-app-package-manager.json"
 python3 {patcher} "$view/package-manager.js"
 # Use a fresh module URL even when the pinned LuCI version stays the same.
-mv "$view/package-manager.js" "$view/package-manager-c200.js"
-sed -i -E 's/("path"[[:space:]]*:[[:space:]]*)"package-manager"/\\1"package-manager-c200"/' "$menu"
-grep -Fq 'package-manager-c200' "$menu"
+mv "$view/package-manager.js" "$view/package-manager-c200-{version}.js"
+sed -i -E 's/("path"[[:space:]]*:[[:space:]]*)"package-manager"/\\1"package-manager-c200-{version}"/' "$menu"
+grep -Fq 'package-manager-c200-{version}' "$menu"
 """)
 before('O=bin/targets/$TARGET/$PROFILE', r'''if ! grep -Fxq 'CONFIG_PACKAGE_luci-app-store=y' .config; then
     echo "Retrying iStore selection after dependency resolution"
