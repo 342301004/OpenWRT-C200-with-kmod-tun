@@ -10,12 +10,23 @@ node <<'JS'
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const packages = { installed: {pkgs:{}}, available: {pkgs:{}} };
-let modal, notice, submitted;
+let modal, notice, submitted, refresh, reload;
+const calls = [];
+const data = [[], 'available', 'installed'];
 const ctx = {
+    fs:{exec_direct:(path,argv,type)=>{
+        assert.equal(path,'/usr/libexec/package-manager-call');
+        assert.equal(argv.join(' '),'update');
+        assert.equal(type,'json');
+        calls.push('update');
+        return refresh();
+    }},
+    downloadLists:()=>{calls.push('download');return data},
+    updateLists:d=>{assert.equal(d,data);calls.push('parse');return reload()},
     packages, isReadonlyView:false, isPkgInstalled:()=>true, compareVersion:(a,b)=>a-b,
     document:{documentElement:{lang:'en'}, createTextNode:s=>s}, _:s=>s,
     E:(tag,attrs,children)=>({tag,attrs,children}),
-    ui:{showModal:(title,items)=>{modal={title,items}},addNotification:(_,p)=>{notice=p.children[0]}},
+    ui:{hideModal:()=>{modal=undefined},showModal:(title,items)=>{modal={title,items}},addNotification:(_,p)=>{notice=p.children[0]}},
     rpc:{declare:({method})=>names=>{
         assert.equal(method,'upgradeall');
         submitted=names;
@@ -27,20 +38,45 @@ function add(name, size) {
     packages.installed.pkgs[name]={version:1};
     packages.available.pkgs[name]={version:2, size};
 }
-add('kernel', 1e9);
-add('kmod-tun', 1e9);
+(async () => {
+const btn = {};
+const click = () => ctx.c200UpdateAll({currentTarget:btn});
 vm.runInNewContext('c200Free = 10000000',ctx);
-ctx.c200UpdateAll({currentTarget:{}});
+refresh=()=>({code:1,stderr:'feed unavailable'});
+const first=click();
+assert.equal(btn.disabled,true);
+click();
+await first;
+assert.deepEqual(calls,['update']);
+assert.match(notice,/feed unavailable/);
+assert.equal(btn.disabled,false);
+assert.equal(modal,undefined);
+refresh=()=>({code:0});
+reload=()=>Promise.reject(new Error('parse failure'));
+await click();
+assert.match(notice,/parse failure/);
+assert.equal(submitted,undefined);
+reload=()=>{add('same',1);packages.available.pkgs.same.version=1};
+await click();
+assert.match(notice,/No updates found/);
+reload=()=>{add('kernel',1e9);add('kmod-tun',1e9)};
+await click();
 assert.match(notice,/firmware OTA/);
 assert.equal(modal,undefined);
 assert.equal(submitted,undefined);
-for(let i=1;i<=99;i++) add('pkg-'+i,1);
-ctx.c200UpdateAll({currentTarget:{}});
+calls.length=0;
+reload=()=>Promise.resolve().then(()=>{
+    for(let i=1;i<=99;i++) add('pkg-'+i,1);
+});
+await click();
+assert.deepEqual(calls,['update','download','parse']);
+assert.equal(btn.disabled,false);
 assert.equal(modal.title,'Update all (99)');
 assert.match(JSON.stringify(modal.items),/kernel, kmod-tun/);
 assert.equal(submitted,undefined);
 modal.items.at(-1).children.at(-1).attrs.click();
 assert.deepEqual(submitted.split(' '),Array.from({length:99},(_,i)=>'pkg-'+(i+1)).sort());
+})().catch(err=>{console.error(err);process.exitCode=1});
 JS
 ! grep -q 'appButton' ota/view.js
 cd "$tmp"
