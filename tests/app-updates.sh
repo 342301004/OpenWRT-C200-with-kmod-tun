@@ -56,12 +56,21 @@ shift 3
 if [ "$1" = --simulate ]; then
     shift
     n=$#
+    case "$SCENARIO" in abi|wrong|unrelated) n=$((n+1));; esac
     i=0
     for pkg do
         i=$((i+1))
-        printf '(%2d/%d) Upgrading %s (1 -> 2)\n' "$i" "$n" "$pkg"
+        if [ "$i" = 6 ] && [ "$n" -gt "$#" ]; then
+            printf '( 6/%d) Installing libubus20261123 (2026.11.23~faa929a7-r1)\n' "$n"
+            i=7
+        fi
+        v=2
+        if [ "$pkg" = ubus ] && [ "$SCENARIO" = abi ]; then v=2026.11.23~faa929a7-r1; fi
+        printf '(%2d/%d) Upgrading %s (1 -> %s)\n' "$i" "$n" "$pkg" "$v"
     done
     case "$SCENARIO" in
+        kmod) echo '(100/100) Installing kmod-tun (1)';;
+        downgrade) echo '(100/100) Downgrading libc (2 -> 1)';;
         conflict) exit 1;;
         unsafe) echo '(100/100) Removing libc';;
         indirect) echo '(100/100) Upgrading kernel (1 -> 2)';;
@@ -69,7 +78,7 @@ if [ "$1" = --simulate ]; then
     esac
     echo 'OK: 100 packages'
 else
-    test "$#" = 99
+    if [ "$SCENARIO" = abi ]; then test "$#" = 96; else test "$#" = 99; fi
     echo "$*" >> attempted
     [ "$SCENARIO" != failure ]
 fi
@@ -94,7 +103,15 @@ test ! -f apps.plan
 run module protected 1 "pkg-1 kmod-tun"
 run empty blocked 1 ""
 SPACE=100 run small space 1 "$names"
+abi_names="$(seq 1 95 | sed 's/^/pkg-/' | paste -sd ' ') ubus"
+run wrong blocked 1 "$abi_names"
+run unrelated blocked 1 "$names"
+run kmod blocked 1 "$names"
+run downgrade blocked 1 "$names"
 test ! -f attempted
+run abi done 0 "$abi_names"
+test "$(cat attempted)" = "$abi_names"
+rm attempted
 run failure failed 1 "$names"
 run success done 0 "$names"
 test "$(wc -l < attempted)" = 2
