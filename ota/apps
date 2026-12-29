@@ -5,9 +5,14 @@ export LC_ALL=C
 umask 077
 id=$1
 names=$2
-report() {
+policy=${3:-manual}
+case "$id" in ''|*[!a-zA-Z0-9-]*) exit 1;; esac
+state() {
     printf '%s %s\n' "$id" "$1" > apps.status.new
     mv apps.status.new apps.status
+}
+report() {
+    state "$1"
     logger -t c200-apps "$1" || :
 }
 stop() { report "$1"; exit 1; }
@@ -23,23 +28,9 @@ for name do
 done
 exec 9>/tmp/ipkg.lock
 flock -n 9 || stop busy
-# Only manage services that were running before this transaction.
-pids() { pidof "$1" 2>/dev/null || :; }
-web_listening() { netstat -lntp 2>/dev/null | grep -q '/uhttpd'; }
-tail_address() { ip -4 addr show dev tailscale0 2>/dev/null | grep -q 'inet '; }
-rpc_before=$(pids rpcd)
-web_before=$(pids uhttpd)
-tail_before=$(pids tailscaled)
-check_web=0
-check_ip=0
-web_listening && check_web=1
-# Userspace networking does not require a TUN address.
-if [ -d /sys/class/net/tailscale0 ] || tail_address; then check_ip=1; fi
-
 report installing
 result=done
 apk upgrade --cache-max-age 1440 "$@" || result=failed
-report recovering
 # An APK replacement can point Software back at the stock view. Keep
 # its ACL and all other menu fields. Never substitute a custom target.
 menu=/usr/share/luci/menu.d/luci-app-package-manager.json
@@ -56,43 +47,32 @@ if [ -f "$menu" ] && [ -f "$fallback" ] &&
         fi
     fi
 fi
-exec 9>&-
+[ "$result" = done ] || stop failed
+# APK can return success when no candidate actually changed.
+if ! grep -Eq '^\([[:space:]]*[0-9]+/[0-9]+\) (Upgrading|Installing|Reinstalling) ' apps.log; then
+    report unchanged
+    exit 0
+fi
+if [ "$policy" != reboot ]; then
+    report done
+    exit 0
+fi
 
-ready() {
-    case "$1" in
-        rpcd) ubus -t 2 list session 2>/dev/null | grep -qx session;;
-        uhttpd) [ -n "$(pids uhttpd)" ] && { [ "$check_web" = 0 ] || web_listening; };;
-        tailscale) [ -n "$(pids tailscaled)" ] && { [ "$check_ip" = 0 ] || tail_address; };;
-    esac
-}
-recover() {
-    local service="$1" before="$2" now="$3" pattern="$4" action="" tries=0
-    [ -n "$before" ] || return 0
-    if [ -z "$now" ]; then
-        action=start
-    elif [ "$before" = "$now" ] && grep -Eq "^\([[:space:]]*[0-9]+/[0-9]+\) (Upgrading|Installing|Reinstalling) ($pattern) " apps.log; then
-        action=restart
-    elif ready "$service"; then
-        return 0
-    else
-        sleep 2
-        ready "$service" && return 0
-        action=restart
-    fi
-    echo "$service: $action after APK"
-    "/etc/init.d/$service" "$action" || echo "$service: $action failed"
-    until ready "$service"; do
-        if [ "$tries" -ge 10 ]; then
-            echo "$service: health check failed"
-            [ "$result" = done ] && result=service_unavailable
-            return 0
-        fi
-        tries=$((tries + 1))
-        sleep 1
-    done
-}
-recover rpcd "$rpc_before" "$(pids rpcd)" 'rpcd(-[^ ]+)?'
-recover uhttpd "$web_before" "$(pids uhttpd)" 'uhttpd(-[^ ]+)?'
-recover tailscale "$tail_before" "$(pids tailscaled)" 'tailscale'
-[ "$result" = done ] || stop "$result"
-report done
+# Hold both locks through the countdown. Exactly one of cancel and reboot
+# can remove this job's empty directory, even on the last tick.
+pending="lock/reboot-$id"
+mkdir "$pending" || stop reboot_failed
+trap 'rmdir "$pending" 2>/dev/null || :' EXIT
+left=30
+while [ "$left" -gt 0 ] && [ -d "$pending" ]; do
+    state "countdown $left"
+    sleep 1
+    left=$((left - 1))
+done
+if ! rmdir "$pending" 2>/dev/null; then
+    report cancelled
+    exit 0
+fi
+report rebooting
+sync
+/sbin/reboot || stop reboot_failed
