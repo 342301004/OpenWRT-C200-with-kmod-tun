@@ -4,6 +4,11 @@ function c200Text(en, zh) {
     return /^zh/i.test(document.documentElement.lang || L.env.lang || '') ? zh : en;
 }
 
+// Keep the customized Software view and system dependencies in firmware OTA.
+function c200Protected(name) {
+    return /^(?:kernel|kmod-.*|base-files|busybox|apk.*|lib.*|musl.*|procd.*|ubox|ubus.*|uci|uci-.*|ucode.*|rpcd.*|uhttpd.*|luci|luci-base|luci-mod-.*|luci-lib-.*|luci-app-package-manager.*|luci-app-opkg|luci-compat|luci-light|luci-ssl.*|luci-theme-.*|cgi-io|dropbear|netifd|firewall.*|nftables.*|dnsmasq.*|odhcp.*|hostapd.*|wpad.*|iwinfo|wireless-regdb|wifi-scripts.*|tailscale.*|ttyd.*|luci-app-ttyd|luci-app-tailscale.*|fstools|mount-utils|block-mount|openwrt-keyring|ca-bundle|ca-certificates|openssl-util|curl|jsonfilter|jshn|flock|usign)$/.test(name);
+}
+
 function c200Updates() {
     const rows = [];
     for (const name of Object.keys(packages.installed.pkgs).sort()) {
@@ -51,7 +56,7 @@ function c200ReviewUpdates(btn, notify) {
     const t = c200Text;
     const rows = [], skipped = [];
     for (const row of c200Updates()) {
-        if (row.name === 'kernel' || row.name.startsWith('kmod-'))
+        if (c200Protected(row.name))
             skipped.push(row.name);
         else
             rows.push(row);
@@ -65,13 +70,14 @@ function c200ReviewUpdates(btn, notify) {
     const start = rpc.declare({ object: 'c200ota', method: 'upgradeall', params: ['names'], reject: true });
     const progress = rpc.declare({ object: 'c200ota', method: 'progress', reject: true });
     const errors = {
-        protected: t('Kernel packages require firmware OTA. Reload Software before retrying.', '内核包需要固件 OTA，请刷新软件页面后重试。'),
+        protected: t('Protected packages require firmware OTA. Reload Software before retrying.', '受保护的软件包需要固件 OTA，请刷新软件页面后重试。'),
         blocked: t('Unexpected package operation or dependency. Check /tmp/c200-ota/apps.plan.', '依赖或软件包计划异常，请检查 /tmp/c200-ota/apps.plan。内核变更请使用固件升级。'),
         simulation: t('APK simulation failed. Check apps.plan or apps.recheck in /tmp/c200-ota.', 'APK 模拟失败，请检查 /tmp/c200-ota 下的 apps.plan 或 apps.recheck。'),
         changed: t('Package plan changed on recheck. Nothing installed.', '复核时更新计划发生变化，未执行安装。'),
         space: t('At least 64 MiB free overlay space required.', '可写分区至少需要 64 MiB 可用空间。'),
         busy: t('Package manager busy.', '软件管理器正忙。'),
         unsupported: t('apk unavailable.', 'apk 不可用。'),
+        management: t('Packages updated but a management service did not recover. Check apps.log over SSH.', '软件包已更新，但管理服务未恢复，请通过 SSH 检查 apps.log。'),
         failed: t('Some packages may have changed. Check /tmp/c200-ota/apps.log.', '可能有部分软件已更新，请查阅 /tmp/c200-ota/apps.log。')
     };
     const unknown = t('Status unknown. Check /tmp/c200-ota/apps.status before retrying.', '状态未知，重试前请检查 /tmp/c200-ota/apps.status。');
