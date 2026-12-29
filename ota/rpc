@@ -1,6 +1,6 @@
 #!/bin/sh
 case "$1" in
-list) echo '{"status":{},"upgradeall":{"names":"String"},"progress":{},"check":{},"prepare":{},"apply":{"run":"String"},"auto":{},"manual":{},"stable":{},"test":{},"schedule":{"time":"String"}}';;
+list) echo '{"status":{},"upgradeall":{"names":"String","policy":"String"},"cancelreboot":{"id":"String"},"progress":{},"check":{},"prepare":{},"apply":{"run":"String"},"auto":{},"manual":{},"stable":{},"test":{},"schedule":{"time":"String"}}';;
 call)
     read -r input
     dir=/tmp/c200-ota
@@ -33,12 +33,29 @@ call)
         /usr/sbin/c200-ota "$2" >/dev/null 2>&1 || exit 1
         echo '{}'
         exit 0;;
+    cancelreboot)
+        id=$(jsonfilter -s "$input" -e '@.id') || exit 1
+        case "$id" in ''|*[!a-f0-9-]*) exit 1;; esac
+        rmdir "$dir/lock/reboot-$id" || exit 1
+        echo '{"cancelled":true}'
+        exit 0;;
     upgradeall)
+        policy=$(jsonfilter -s "$input" -e '@.policy' 2>/dev/null || :)
+        case "$policy" in
+            reboot)
+                # Also require the same reboot permission as LuCI System.
+                sid=$(jsonfilter -s "$input" -e '@.ubus_rpc_session') || exit 1
+                case "$sid" in ''|*[!a-f0-9]*) exit 1;; esac
+                access=$(printf '{"ubus_rpc_session":"%s","scope":"ubus","object":"system","function":"reboot"}' "$sid")
+                [ "$(ubus -t 3 call session access "$access" | jsonfilter -e '@.access')" = true ] || exit 1;;
+            manual|'') policy=manual;;
+            *) exit 1;;
+        esac
         names=$(jsonfilter -s "$input" -e '@.names') || exit 1
         [ "${#names}" -le 32768 ] && [ ! -d "$dir/lock" ] || exit 1
         case "$names" in ''|*[!a-zA-Z0-9_+.\ -]*|[-.\ ]*|*' -'*|*' .'*) exit 1;; esac
         read -r id < /proc/sys/kernel/random/uuid || exit 1
-        start-stop-daemon -S -b -x /usr/sbin/c200-ota -- apps "$id" "$names" </dev/null >/dev/null 2>&1 || exit 1
+        start-stop-daemon -S -b -x /usr/sbin/c200-ota -- apps "$id" "$names" "$policy" </dev/null >/dev/null 2>&1 || exit 1
         printf '{"id":"%s"}\n' "$id"
         exit 0;;
     check|prepare) set -- "$2";;
