@@ -56,6 +56,7 @@ function c200ReviewUpdates(btn, notify) {
         blocked: t('Invalid package request.', '软件包请求无效。'),
         busy: t('Package manager busy.', '软件管理器正忙。'),
         unsupported: t('apk unavailable.', 'apk 不可用。'),
+        rpcd_unavailable: t('APK completed but rpcd is unavailable. Check apps.log over SSH before retrying.', 'APK 已完成，但 rpcd 尚未恢复。请通过 SSH 检查 apps.log，勿重复更新。'),
         failed: t('Some packages may have changed. Check /tmp/c200-ota/apps.log.', '可能有部分软件已更新，请查阅 /tmp/c200-ota/apps.log。')
     };
     const unknown = t('Status unknown. Check /tmp/c200-ota/apps.status before retrying.', '状态未知，重试前请检查 /tmp/c200-ota/apps.status。');
@@ -70,12 +71,13 @@ function c200ReviewUpdates(btn, notify) {
         btn.disabled = true;
         const msg = E('p', {class: 'spinning'}, t('Starting APK…', '正在启动 APK…'));
         ui.showModal(t('Update all', '全部更新'), [msg]);
-        let attempts = 0;
+        let attempts = 0, failures = 0;
         function watch(id) {
             window.setTimeout(function() {
+                if (++attempts > 600) return finish(unknown);
                 progress().then(function(result) {
+                    failures = 0;
                     const parts = (result.state || '').split(' ');
-                    if (++attempts > 600) return finish(unknown);
                     if (parts[0] !== id)
                         return attempts < 6 ? watch(id) : finish(unknown);
                     const state = parts[1];
@@ -84,7 +86,7 @@ function c200ReviewUpdates(btn, notify) {
                     if (!result.busy) return finish(unknown);
                     if (state === 'installing') msg.textContent = t('Installing packages…', '正在安装软件包…');
                     watch(id);
-                }, () => finish(unknown));
+                }, () => ++failures < 10 ? watch(id) : finish(unknown));
             }, 1500);
         }
         start(names).then(res => res.id ? watch(res.id) : finish(unknown), () => finish(unknown));
