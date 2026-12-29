@@ -50,13 +50,17 @@ function c200ReviewUpdates(btn, notify) {
     const rows = c200Updates();
     if (!rows.length) return notify(t('Package lists refreshed. No updates found.', '软件列表已刷新，未找到更新。'));
     const names = rows.map(row => row.name).join(' ');
-    const start = rpc.declare({ object: 'c200ota', method: 'upgradeall', params: ['names'], reject: true });
+    const start = rpc.declare({ object: 'c200ota', method: 'upgradeall', params: ['names', 'policy'], reject: true });
+    const cancel = rpc.declare({ object: 'c200ota', method: 'cancelreboot', params: ['id'], reject: true });
+    const reboot = E('input', {type:'checkbox', checked:'checked'});
     const progress = rpc.declare({ object: 'c200ota', method: 'progress', reject: true });
     const errors = {
         blocked: t('Invalid package request.', '软件包请求无效。'),
         busy: t('Package manager busy.', '软件管理器正忙。'),
         unsupported: t('apk unavailable.', 'apk 不可用。'),
-        service_unavailable: t('APK finished but a service is unavailable. Check /tmp/c200-ota/apps.log over SSH. Do not repeat the upgrade.', '软件包已更新，但有服务未恢复。请通过 SSH 查看 /tmp/c200-ota/apps.log，勿重复更新。'),
+        cancelled: t('Update finished. Reboot cancelled.', '更新完成，已取消重启。'),
+        unchanged: t('No package changes detected. No reboot.', '未检测到软件包变更，不重启。'),
+        reboot_failed: t('Update finished. Reboot failed. Check over SSH.', '更新完成，重启失败，请通过 SSH 检查。'),
         failed: t('Some packages may have changed. Check /tmp/c200-ota/apps.log.', '可能有部分软件已更新，请查阅 /tmp/c200-ota/apps.log。')
     };
     const unknown = t('Status unknown. Check /tmp/c200-ota/apps.status before retrying.', '状态未知，重试前请检查 /tmp/c200-ota/apps.status。');
@@ -71,7 +75,23 @@ function c200ReviewUpdates(btn, notify) {
         btn.disabled = true;
         const msg = E('p', {class: 'spinning'}, t('Starting APK…', '正在启动 APK…'));
         ui.showModal(t('Update all', '全部更新'), [msg]);
-        let attempts = 0, failures = 0;
+        let attempts = 0, failures = 0, cancelButton;
+        function countdown(id, seconds) {
+            if (!cancelButton) {
+                cancelButton = E('button', {type:'button', class:'btn', click: () => {
+                    cancelButton.disabled = true;
+                    cancel(id).then(res => {
+                        if (!res.cancelled) throw new Error();
+                        cancelButton.textContent = t('Reboot cancelled', '重启已取消');
+                    }).catch(() => {
+                        cancelButton.disabled = false;
+                        notify(t('Cancellation unconfirmed. Check the device.', '未确认取消，请检查设备状态。'));
+                    });
+                }}, t('Cancel reboot', '取消重启'));
+                ui.showModal(t('Update finished', '更新完成'), [msg, cancelButton]);
+            }
+            msg.textContent = t('Device reboot in ', '设备将在 ') + seconds + t(' seconds.', ' 秒后重启。');
+        }
         function watch(id) {
             window.setTimeout(function() {
                 if (++attempts > 600) return finish(unknown);
@@ -82,19 +102,26 @@ function c200ReviewUpdates(btn, notify) {
                         return attempts < 6 ? watch(id) : finish(unknown);
                     const state = parts[1];
                     if (state === 'done') return finish(t('APK finished. Refresh the list to check remaining updates.', 'APK 已执行完成，请刷新列表查看剩余更新。'));
+                    if (state === 'countdown') countdown(id, parts[2]);
+                    if (state === 'rebooting') {
+                        ui.hideModal();
+                        notify(t('Reboot requested. Reconnect after startup.', '已请求重启，请在启动完成后重新连接。'));
+                        return;
+                    }
                     if (errors[state]) return finish(errors[state]);
                     if (!result.busy) return finish(unknown);
                     if (state === 'installing') msg.textContent = t('Installing packages…', '正在安装软件包…');
-                    if (state === 'recovering') msg.textContent = t('Checking services… Reconnect if prompted.', '正在检查服务，若提示登录请重新连接。');
                     watch(id);
                 }, () => ++failures < 40 ? watch(id) : finish(unknown));
             }, 1500);
         }
-        start(names).then(res => res.id ? watch(res.id) : finish(unknown), () => finish(unknown));
+        start(names, reboot.checked ? "reboot" : "manual").then(res => res.id ? watch(res.id) : finish(unknown), () => finish(unknown));
     }
     ui.showModal(t('Update all', '全部更新') + ' (' + rows.length + ')', [
         E('p', {}, t('Includes all pages and hidden matches. System and network updates may interrupt access or break the device. Updated services may restart and disconnect Tailscale. Back up first and use a local connection. No automatic rollback.',
             '包含所有分页和筛选隐藏的更新。系统和网络组件更新可能导致断网或系统无法启动。相关服务可能重启并断开 Tailscale。请先备份并在本地操作，无法自动回滚。')),
+        E('label', {}, [reboot, ' ', t('Reboot 30 seconds after successful changes. Closing this page will not cancel the reboot. Requires reboot permission.',
+            '成功更新后 30 秒自动重启整机。关闭页面不会取消重启，需要重启权限。')]),
         E('pre', {style:'max-height:35vh;overflow:auto'}, [document.createTextNode(rows.map(row => row.name + '  ' + row.from + ' → ' + row.to).join('\n'))]),
         E('div', {class:'button-row'}, [
             E('button', {type:'button', class:'btn', click: () => ui.hideModal()}, _('Cancel')), ' ',
