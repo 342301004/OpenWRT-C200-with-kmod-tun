@@ -47,7 +47,10 @@ function c200UpdateAll(ev) {
 
 function c200ReviewUpdates(btn, notify) {
     const t = c200Text;
-    const rows = c200Updates();
+    const updates = c200Updates();
+    const rows = updates.filter(row => row.name === 'adguardhome');
+    const skipped = updates.length - rows.length;
+    if (!rows.length && skipped) return notify(t('No independent app updates. Use firmware OTA for remaining packages.', '没有独立应用更新，其余软件包请使用固件 OTA。'));
     if (!rows.length) return notify(t('Package lists refreshed. No updates found.', '软件列表已刷新，未找到更新。'));
     const names = rows.map(row => row.name).join(' ');
     const start = rpc.declare({ object: 'c200ota', method: 'upgradeall', params: ['names', 'policy'], reject: true });
@@ -55,7 +58,9 @@ function c200ReviewUpdates(btn, notify) {
     const reboot = E('input', {type:'checkbox', checked:'checked'});
     const progress = rpc.declare({ object: 'c200ota', method: 'progress', reject: true });
     const errors = {
-        blocked: t('Invalid package request.', '软件包请求无效。'),
+        blocked: t('App plan blocked. Check apps.plan or use firmware OTA.', '应用更新计划已阻止，请检查 apps.plan 或使用固件 OTA。'),
+        backup_failed: t('Config backup failed. Nothing installed.', '配置备份失败，未安装。'),
+        restore_failed: t('Check config over SSH. Automatic reboot stopped.', '请通过 SSH 检查配置，已停止自动重启。'),
         busy: t('Package manager busy.', '软件管理器正忙。'),
         unsupported: t('apk unavailable.', 'apk 不可用。'),
         cancelled: t('Update finished. Reboot cancelled.', '更新完成，已取消重启。'),
@@ -118,8 +123,7 @@ function c200ReviewUpdates(btn, notify) {
         start(names, reboot.checked ? "reboot" : "manual").then(res => res.id ? watch(res.id) : finish(unknown), () => finish(unknown));
     }
     ui.showModal(t('Update all', '全部更新') + ' (' + rows.length + ')', [
-        E('p', {}, t('Includes all pages and hidden matches. System and network updates may interrupt access or break the device. Updated services may restart and disconnect Tailscale. Back up first and use a local connection. No automatic rollback.',
-            '包含所有分页和筛选隐藏的更新。系统和网络组件更新可能导致断网或系统无法启动。相关服务可能重启并断开 Tailscale。请先备份并在本地操作，无法自动回滚。')),
+        E('p', {}, t('AdGuard Home only. Other updates require firmware OTA. Skipped packages: ', '仅更新 AdGuard Home。其余请使用固件 OTA。跳过数量：') + skipped),
         E('label', {}, [reboot, ' ', t('Reboot 30 seconds after successful changes. Closing this page will not cancel the reboot. Requires reboot permission.',
             '成功更新后 30 秒自动重启整机。关闭页面不会取消重启，需要重启权限。')]),
         E('pre', {style:'max-height:35vh;overflow:auto'}, [document.createTextNode(rows.map(row => row.name + '  ' + row.from + ' → ' + row.to).join('\n'))]),
