@@ -1,0 +1,83 @@
+#!/bin/sh
+# Private, rotating snapshot. Never source saved configuration.
+set -eu
+umask 077
+base=/etc/c200-app-backup
+cfg=/etc/config
+version=/usr/share/c200-ota/version
+required="network wireless dhcp firewall c200ota"
+files="$required tailscale dropbear uhttpd rpcd luci ttyd"
+valid() {
+    [ -s "$1/$2" ] && uci -q -c "$1" export "$2" >/dev/null
+}
+snapshot() {
+    mkdir -p "$base"
+    chmod 700 "$base"
+    [ ! -e "$base/pending" ] || exit 1
+    stage=$(mktemp -d "$base/tmp.XXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    for f in $required; do valid "$cfg" "$f" || exit 1; done
+    for f in $files; do
+        [ -f "$cfg/$f" ] || continue
+        cp "$cfg/$f" "$stage/$f"
+        valid "$stage" "$f" || exit 1
+    done
+    cp "$version" "$stage/version"
+    ip -4 addr show dev br-lan 2>/dev/null | awk '/inet /{print $2}' > "$stage/lan"
+    iw dev 2>/dev/null | awk '/type AP$/{n++} END{print n+0}' > "$stage/aps"
+    for p in dnsmasq dropbear uhttpd rpcd tailscaled; do
+        if pidof "$p" >/dev/null; then echo "$p"; fi
+    done > "$stage/services"
+    rm -rf "$base/previous"
+    if [ -d "$base/current" ]; then mv "$base/current" "$base/previous"; fi
+    mv "$stage" "$base/current"
+    sync
+}
+saved=$base/current
+restore() {
+    [ "$(cat "$version")" = "$(cat "$saved/version")" ] || exit 1
+    for f in $files; do
+        [ -f "$saved/$f" ] || continue
+        if [ -f "$cfg/$f" ]; then
+            old=$(sha256sum < "$saved/$f")
+            now=$(sha256sum < "$cfg/$f")
+            [ "$old" != "$now" ] || continue
+        fi
+        # At boot never overwrite valid edits made after the transaction.
+        if [ "$1" = boot ] && valid "$cfg" "$f"; then continue; fi
+        valid "$saved" "$f" || exit 1
+        tmp=$(mktemp "$cfg/.c200.XXXXXX")
+        cp "$saved/$f" "$tmp"
+        mv -f "$tmp" "$cfg/$f"
+        logger -t c200-apps "restored $f ($1)" || :
+    done
+}
+health() {
+    issues=
+    while read -r p; do
+        pidof "$p" >/dev/null || issues="$issues $p"
+    done < "$saved/services"
+    while read -r addr; do
+        ip -4 addr show dev br-lan | grep -Fq "inet $addr " || issues="$issues LAN"
+    done < "$saved/lan"
+    count=$(iw dev 2>/dev/null | awk '/type AP$/{n++} END{print n+0}')
+    [ "$count" -ge "$(cat "$saved/aps")" ] || issues="$issues Wi-Fi"
+    ubus -t 3 list session | grep -qx session || issues="$issues session"
+    if grep -qx tailscaled "$saved/services"; then
+        ip -4 addr show dev tailscale0 | grep -q 'inet ' || issues="$issues tailscale0"
+    fi
+    echo "Post-update checks: ${issues:-OK}" > "$base/health"
+    logger -t c200-apps "$(cat "$base/health")"
+}
+case "$1" in
+    save) snapshot;;
+    verify) restore transaction;;
+    arm) rm -f "$base/health"; touch "$base/pending";;
+    clear) rm -f "$base/pending";;
+    boot)
+        [ -f "$base/pending" ] || exit 0
+        rm -f "$base/pending"
+        restore boot
+        (sleep 120; health) </dev/null >/dev/null 2>&1 & ;;
+    *) exit 1;;
+esac

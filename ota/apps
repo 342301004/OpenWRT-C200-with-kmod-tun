@@ -19,34 +19,33 @@ stop() { report "$1"; exit 1; }
 exec > apps.log 2>&1
 report checking
 command -v apk >/dev/null || stop unsupported
-set -- $names
-[ "$#" -gt 0 ] || stop blocked
-for name do
-    case "$name" in
-        [-.]*|*[!a-zA-Z0-9_+.-]*) echo "Unsupported: $name"; stop blocked;;
-    esac
-done
+[ "$names" = adguardhome ] || stop blocked
+guard=/usr/share/c200-ota/app-guard
 exec 9>/tmp/ipkg.lock
 flock -n 9 || stop busy
+apk info -e adguardhome >/dev/null || stop blocked
+# No implicit apk self-upgrade. Fail closed on dependency changes or unknown output.
+plan() {
+    apk fix --upgrade --cache-max-age 1440 --simulate adguardhome > "$1" 2>&1 || return 1
+    awk '
+        /^\([[:space:]]*1\/1\) Upgrading adguardhome \(/ { n++; next }
+        /^OK:/ { ok++; next }
+        NF { bad=1 }
+        END { exit (bad || ok!=1 || n>1) }
+    ' "$1"
+}
+plan apps.plan || stop blocked
+if ! grep -q ' Upgrading adguardhome ' apps.plan; then
+    report unchanged
+    exit 0
+fi
+"$guard" save || stop backup_failed
+plan apps.recheck || stop blocked
+[ "$(cat apps.plan)" = "$(cat apps.recheck)" ] || stop blocked
 report installing
 result=done
-apk upgrade --cache-max-age 1440 "$@" || result=failed
-# An APK replacement can point Software back at the stock view. Keep
-# its ACL and all other menu fields. Never substitute a custom target.
-menu=/usr/share/luci/menu.d/luci-app-package-manager.json
-fallback=/usr/share/luci/menu.d/c200-software.json
-stock='"path"[[:space:]]*:[[:space:]]*"package-manager"'
-if [ -f "$menu" ] && [ -f "$fallback" ] &&
-   grep -q '"admin/system/package-manager"' "$menu" && grep -q "$stock" "$menu"; then
-    view=$(grep -Eo 'package-manager-c200-[0-9a-f]{12}' "$fallback" || :)
-    if [ "${#view}" = 33 ] && [ -f "/www/luci-static/resources/view/$view.js" ]; then
-        if sed -i "s/$stock/\"path\": \"$view\"/" "$menu"; then
-            (set +f; rm -f /tmp/luci-indexcache*) || echo 'Could not clear LuCI index'
-        else
-            echo 'Software menu unchanged. Use /cgi-bin/luci/admin/system/c200-software'
-        fi
-    fi
-fi
+apk fix --upgrade --cache-max-age 1440 adguardhome || result=failed
+"$guard" verify || stop restore_failed
 [ "$result" = done ] || stop failed
 # APK can return success when no candidate actually changed.
 if ! grep -Eq '^\([[:space:]]*[0-9]+/[0-9]+\) (Upgrading|Installing|Reinstalling) ' apps.log; then
@@ -73,6 +72,7 @@ if ! rmdir "$pending" 2>/dev/null; then
     report cancelled
     exit 0
 fi
+"$guard" arm || stop reboot_failed
 report rebooting
 sync
-/sbin/reboot || stop reboot_failed
+/sbin/reboot || { "$guard" clear; stop reboot_failed; }
