@@ -54,11 +54,11 @@ fi''')
 scripts = Path(__file__).resolve().parent
 patcher = shlex.quote(str(scripts / "software.py"))
 # Invalidate the browser cache when the embedded Software action changes.
-version = hashlib.sha256((scripts / "update-all.js").read_bytes()).hexdigest()[:12]
+version = hashlib.sha256((scripts / "update-all.js").read_bytes() + (scripts / "software.py").read_bytes()).hexdigest()[:12]
 before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
 ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
 ./scripts/feeds install xz tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
-git clone https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
+git clone https://github.com/342301004/luci-theme-argon.git package/luci-theme-argon
 git -C package/luci-theme-argon checkout --detach "$ARGON_REV"
 test "$(git -C package/luci-theme-argon rev-parse HEAD)" = "$ARGON_REV"
 # Verify the prepared C-200 rootfs alongside its pre-strip package manifest.
@@ -77,6 +77,7 @@ verify = """\t@if [ -n "$(ROOTFS_ID/arista_c-200)" ] && [ "$*" = "$(ROOTFS_ID/ar
 \t\tif grep -Eq '^ttyd - 1[.]7[.]7-r1([[:space:]]|$$)' "$$root.manifest"; then echo "Unpatched ttyd"; exit 1; fi; \\
 \t\tgrep -Fq 'package-manager-c200-{version}' "$$root/usr/share/luci/menu.d/luci-app-package-manager.json"; \\
 \t\tgrep -Fq 'Update all' "$$root/www/luci-static/resources/view/package-manager-c200-{version}.js"; \\
+\t\tgrep -Fq 'package-manager-c200-{version}' "$$root/usr/share/luci/menu.d/c200-software.json"; \\
 \t\ttest -x "$$root/usr/share/c200-ota/apps"; \\
 \t\tcp "$$root.manifest" "$(TOPDIR)/c200-rootfs.manifest"; \\
 \tfi"""
@@ -90,11 +91,11 @@ grep -q 'option enable 0' "$cfg"
 '''.replace('{version}', version) + f"""pm=feeds/luci/applications/luci-app-package-manager
 view="$pm/htdocs/luci-static/resources/view"
 menu="$pm/root/usr/share/luci/menu.d/luci-app-package-manager.json"
-python3 {patcher} "$view/package-manager.js"
-# Use a fresh module URL even when the pinned LuCI version stays the same.
-mv "$view/package-manager.js" "$view/package-manager-c200-{version}.js"
-sed -i -E 's/("path"[[:space:]]*:[[:space:]]*)"package-manager"/\\1"package-manager-c200-{version}"/' "$menu"
-grep -Fq 'package-manager-c200-{version}' "$menu"
+# Keep the custom view outside the APK file list, including after a stock APK replacement.
+module=package-manager-c200-{version}
+mkdir -p files/www/luci-static/resources/view files/usr/share/luci/menu.d
+cp "$view/package-manager.js" "files/www/luci-static/resources/view/$module.js"
+python3 {patcher} "files/www/luci-static/resources/view/$module.js" "$menu" files/usr/share/luci/menu.d/c200-software.json
 """)
 before('O=bin/targets/$TARGET/$PROFILE', r'''if ! grep -Fxq 'CONFIG_PACKAGE_luci-app-store=y' .config; then
     echo "Retrying iStore selection after dependency resolution"
