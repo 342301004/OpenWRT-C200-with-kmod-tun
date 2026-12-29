@@ -25,16 +25,17 @@ const ctx = {
     updateLists:d=>{assert.equal(d,data);calls.push('parse');return reload()},
     packages, isReadonlyView:false, isPkgInstalled:()=>true, compareVersion:(a,b)=>a-b,
     document:{documentElement:{lang:'en'}, createTextNode:s=>s}, _:s=>s,
-    E:(tag,attrs,children)=>({tag,attrs,children}),
+    E:(tag,attrs,children)=>({tag,attrs,children,checked:!!attrs?.checked}),
     ui:{hideModal:()=>{modal=undefined},showModal:(title,items)=>{modal={title,items}},addNotification:(_,p)=>{notice=p.children[0]}},
     window:{setTimeout:fn=>{timer=fn}},
-    rpc:{declare:({method})=>names=>{
+    rpc:{declare:({method})=>(names,policy)=>{
+        if(method==='cancelreboot'){assert.equal(names,'job');return Promise.resolve({cancelled:true})}
         if (method==='progress') return ++polls===1
             ? Promise.reject(new Error('rpcd offline'))
-            : Promise.resolve({state:'job done',busy:false});
+            : Promise.resolve(polls===2 ? {state:'job countdown 30',busy:true} : {state:'job cancelled',busy:false});
         starts++;
         assert.equal(method,'upgradeall');
-        submitted=names;
+        assert.equal(policy,'reboot');submitted=names;
         return Promise.resolve({id:'job'});
     }}
 };
@@ -83,17 +84,28 @@ timer();
 await Promise.resolve();
 timer();
 await Promise.resolve();
+assert.equal(modal.title,'Update finished');
+assert.match(modal.items[0].textContent,/30/);
+modal.items[1].attrs.click();
+await Promise.resolve();
+assert.equal(modal.items[1].textContent,'Reboot cancelled');
+timer();
+await Promise.resolve();
 assert.equal(starts,1);
-assert.equal(polls,2);
+assert.equal(polls,3);
 assert.equal(btn.disabled,false);
-assert.match(notice,/APK finished/);
+assert.match(notice,/cancelled/);
 })().catch(err=>{console.error(err);process.exitCode=1});
 JS
 ! grep -q 'appButton' ota/view.js
 cd "$tmp"
 export PATH="$tmp:$PATH"
 printf '#!/bin/sh\nexit 0\n' > logger
-sed "s|/tmp/ipkg.lock|$tmp/ipkg.lock|;s|/etc/init.d/|$tmp/|;s|/sys/class/net/tailscale0|$tmp/tun|;s|/usr/share/luci/menu.d/|$tmp/|g;s|/www/luci-static/resources/view/|$tmp/|;s|/tmp/luci-indexcache|$tmp/luci-indexcache|" root/usr/share/c200-ota/apps > updater
+mkdir lock
+sed "s|/tmp/ipkg.lock|$tmp/ipkg.lock|;s|/sbin/reboot|$tmp/reboot|;s|/usr/share/luci/menu.d/|$tmp/|g;s|/www/luci-static/resources/view/|$tmp/|;s|/tmp/luci-indexcache|$tmp/luci-indexcache|" root/usr/share/c200-ota/apps > updater
+sed "s|/tmp/c200-ota|$tmp|g" root/usr/libexec/rpcd/c200ota > rpc
+grep -Fxq "$tmp/reboot || stop reboot_failed" updater
+if grep -q /sbin/reboot updater; then exit 1; fi
 cat > apk <<'MOCK'
 #!/bin/sh
 set -eu
@@ -101,50 +113,31 @@ set -eu
 shift 3
 [ "$#" -gt 0 ]
 printf '%s\n' "$*" >> attempted
-case "$SCENARIO" in
-    stopped|broken|partial) rm -f rpcd.pid;;
-    stale|reloaded|noaddr)
-        echo '( 8/97) Upgrading rpcd-mod-luci (1 -> 2)'
-        echo '(64/97) Upgrading uhttpd (1 -> 2)'
-        echo '(80/97) Upgrading tailscale (1 -> 2)'
-        if [ "$SCENARIO" = reloaded ]; then
-            for f in *.pid; do echo 22 > "$f"; done
-        else
-            rm -f addr
-        fi;;
-    lost) rm -f addr listen;;
-esac
-[ "$SCENARIO" != failure ] && [ "$SCENARIO" != partial ]
+[ "$SCENARIO" = unchanged ] || echo '( 1/97) Upgrading tailscale (1 -> 2)'
+[ "$SCENARIO" != failure ]
 MOCK
-cat > service <<'MOCK'
+cat > sleep <<'MOCK'
 #!/bin/sh
 set -eu
-flock -n ipkg.lock true
-svc=${0##*/}
-echo "$svc $1" >> starts
-[ "$SCENARIO" != broken ] || exit 1
-case "$svc" in
-    uhttpd) touch listen;;
-    tailscale) svc=tailscaled; if [ "$SCENARIO" != noaddr ]; then touch addr; fi;;
-esac
-echo 42 > "$svc.pid"
+test "$1" = 1
+cat apps.status >> ticks
+if [ "$SCENARIO" = cancel ] && grep -qx 'abc countdown 1' apps.status; then
+    echo '{}' | sh rpc call cancelreboot > cancelled
+fi
 MOCK
-printf '#!/bin/sh\ncat "$1.pid"\n' > pidof
-printf '#!/bin/sh\n[ -f rpcd.pid ] && echo session\n' > ubus
-printf '#!/bin/sh\n[ -f addr ] && echo "inet 100.64.1.1/32"\n' > ip
-printf '#!/bin/sh\n[ -f listen ] && echo 42/uhttpd\n' > netstat
-printf '#!/bin/sh\nexit 0\n' > sleep
-chmod +x apk logger pidof service ubus sleep ip netstat
-for svc in rpcd uhttpd tailscale; do ln -s service "$svc"; done
+printf '#!/bin/sh\necho abc\n' > jsonfilter
+printf '#!/bin/sh\necho reboot >> reboots\n[ "$SCENARIO" != broken ]\n' > reboot
+printf '#!/bin/sh\nexit 0\n' > sync
+chmod +x apk logger sleep jsonfilter reboot sync
 export SCENARIO
 names="kernel kmod-tun base-files busybox libubus20261123 rpcd luci-base luci-app-package-manager luci-theme-argon $(seq 1 90 | sed 's/^/pkg-/' | paste -sd ' ')"
 run() {
     SCENARIO=$1
     rc=0
-    : > starts
-    sh updater job "$4" || rc=$?
+    : > ticks
+    sh updater abc "$4" "${5:-reboot}" || rc=$?
     test "$rc" = "$3"
-    test "$(cat apps.status)" = "job $2"
+    test "$(cat apps.status)" = "abc $2"
 }
 run invalid blocked 1 "--force"
 run invalid blocked 1 "pkg-1 --force"
@@ -158,33 +151,48 @@ view=package-manager-c200-123456789abc
 echo '{"admin/system/package-manager":{"action":{"path":"package-manager"},"depends":{"acl":["keep"]}}}' > "$menu"
 echo "{\"path\":\"$view\"}" > c200-software.json
 touch "$view.js" luci-indexcache.test
-run stale done 0 "$names"
+run manual done 0 "$names" manual
 node -e 'const a=require("./luci-app-package-manager.json")["admin/system/package-manager"];if(a.action.path!==process.argv[1]||a.depends.acl[0]!=="keep")process.exit(1)' "$view"
 test ! -e luci-indexcache.test
 sed -i "s/$view/other-custom-view/" "$menu"
 test "$(wc -l < attempted)" = 2
 test "$(tail -1 attempted)" = "$names"
-test ! -s starts
-for f in rpcd uhttpd tailscaled; do echo 11 > "$f.pid"; done
-touch addr listen
-for scenario in healthy reloaded; do
-    run "$scenario" done 0 "$names"
-    test ! -s starts
-done
-run stale done 0 "$names"
-test "$(cat starts)" = "rpcd restart
-uhttpd restart
-tailscale restart"
-run lost done 0 "$names"
-test "$(cat starts)" = "uhttpd restart
-tailscale restart"
-run stopped done 0 "$names"
-test "$(cat starts)" = "rpcd start"
-run partial failed 1 "$names"
-test -f rpcd.pid
-run noaddr service_unavailable 1 "$names"
-grep -q 'tailscale: health check failed' apps.log
-run broken service_unavailable 1 "$names"
-grep -q 'rpcd: health check failed' apps.log
+run unchanged unchanged 0 "$names"
+test ! -s ticks
+run cancel cancelled 0 "$names"
+grep -q '"cancelled":true' cancelled
+test ! -f reboots
+run success rebooting 0 "$names"
+test "$(wc -l < ticks)" = 30
+test "$(head -1 ticks)" = 'abc countdown 30'
+test "$(tail -1 ticks)" = 'abc countdown 1'
+test "$(wc -l < reboots)" = 1
+if echo '{}' | sh rpc call cancelreboot 2>/dev/null; then exit 1; fi
+run broken reboot_failed 1 "$names"
+test "$(wc -l < reboots)" = 2
 grep -q 'other-custom-view' "$menu"
+# Check the RPC boundary without starting a real daemon.
+cat > jsonfilter <<'MOCK'
+#!/bin/sh
+case "$*" in
+    *@.policy) echo "$POLICY";;
+    *@.ubus_rpc_session) echo abc;;
+    *@.access) cat;;
+    *@.names) echo tailscale;;
+esac
+MOCK
+printf '#!/bin/sh\necho "$ALLOW"\n' > ubus
+printf '#!/bin/sh\necho "$*" > launched\n' > start-stop-daemon
+chmod +x ubus start-stop-daemon
+rmdir lock
+export POLICY=reboot ALLOW=false
+if echo '{}' | sh rpc call upgradeall; then exit 1; fi
+test ! -f launched
+ALLOW=true
+echo '{}' | sh rpc call upgradeall
+grep -q ' tailscale reboot$' launched
+POLICY=''
+ALLOW=false
+echo '{}' | sh rpc call upgradeall
+grep -q ' tailscale manual$' launched
 echo apps-ok
