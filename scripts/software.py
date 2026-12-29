@@ -1,5 +1,6 @@
-"""Add a batch action to the checked-out LuCI Software view before minification."""
+"""Build a firmware-owned Software view and a hidden backup route."""
 from pathlib import Path
+import json
 import sys
 
 view = Path(sys.argv[1])
@@ -20,4 +21,27 @@ marker = "parsePackageData(data[1], packages.available);"
 if output.count(marker) != 1:
     raise SystemExit("Missing Software disk space information")
 output = output.replace(marker, "c200Free = mount.free;\n\t\t" + marker)
+
+# Prevent the per-row Upgrade button from undoing the custom menu or theme.
+anchor = "name = '%h'.format(name);"
+if output.count(anchor) != 1:
+    raise SystemExit("Unexpected Software row layout")
+guard = '''if (btn.getAttribute('data-action') === 'upgrade' &&
+            (name === 'luci-app-package-manager' || name === 'luci-theme-argon'))
+            btn = E('button', { type: 'button', disabled: true, class: 'btn cbi-button-neutral' }, c200Text('Firmware OTA', '固件 OTA'));
+
+        '''
+output = output.replace(anchor, guard + anchor)
 view.write_text(output.replace("return view.extend({", helpers + "\nreturn view.extend({"))
+
+menu, backup = map(Path, sys.argv[2:])
+routes = json.loads(menu.read_text())
+entry = routes['admin/system/package-manager']
+if entry['action'] != {'type': 'view', 'path': 'package-manager'} or not entry.get('depends', {}).get('acl'):
+    raise SystemExit("Unexpected Software route or missing ACL")
+entry['action']['path'] = view.stem
+menu.write_text(json.dumps(routes) + "\n")
+# No title means no duplicate navigation item. Preserve the original access checks.
+backup.write_text(json.dumps({'admin/system/c200-software': {
+    'action': entry['action'], 'depends': entry['depends']
+}}) + "\n")
