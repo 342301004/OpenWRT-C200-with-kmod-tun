@@ -22,7 +22,7 @@ cat > "$dst/usr/share/rpcd/acl.d/c200ota.json" <<'JSON'
 {"c200ota":{"description":"C-200 OTA","read":{"ubus":{"c200ota":["status"]}},"write":{"ubus":{"c200ota":["check","prepare","apply","auto","manual","stable","test","schedule"]}}}}
 JSON
 cat > "$dst/usr/share/rpcd/acl.d/c200-software.json" <<'JSON'
-{"luci-app-package-manager":{"description":"C-200 package updates","write":{"ubus":{"c200ota":["upgradeall","progress"]}}}}
+{"luci-app-package-manager":{"description":"C-200 package updates","write":{"ubus":{"c200ota":["upgradeall","progress","cancelreboot"]}}}}
 JSON
 printf "config ota 'main'\n\toption channel 'stable'\n\toption mode 'manual'\n\toption time '00:00'\n" > "$dst/etc/config/c200ota"
 printf '%s\n' /etc/c200-ota-backup.tgz /etc/config/c200ota > "$dst/lib/upgrade/keep.d/c200ota"
