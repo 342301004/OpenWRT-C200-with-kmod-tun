@@ -17,21 +17,6 @@ lines[i] = lines[i].rstrip().rstrip(",") + ", ' ',\n" + (
 )
 helpers = Path(__file__).with_name("update-all.js").read_text()
 output = "".join(lines)
-marker = "parsePackageData(data[1], packages.available);"
-if output.count(marker) != 1:
-    raise SystemExit("Missing Software disk space information")
-output = output.replace(marker, "c200Free = mount.free;\n\t\t" + marker)
-
-# Prevent the per-row Upgrade button from undoing the custom menu or theme.
-anchor = "name = '%h'.format(name);"
-if output.count(anchor) != 1:
-    raise SystemExit("Unexpected Software row layout")
-guard = '''if (btn.getAttribute('data-action') === 'upgrade' &&
-            (name === 'luci-app-package-manager' || name === 'luci-theme-argon'))
-            btn = E('button', { type: 'button', disabled: true, class: 'btn cbi-button-neutral' }, c200Text('Firmware OTA', '固件 OTA'));
-
-        '''
-output = output.replace(anchor, guard + anchor)
 view.write_text(output.replace("return view.extend({", helpers + "\nreturn view.extend({"))
 
 menu, backup = map(Path, sys.argv[2:])
