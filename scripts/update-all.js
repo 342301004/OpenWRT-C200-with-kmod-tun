@@ -48,7 +48,8 @@ function c200UpdateAll(ev) {
 function c200ReviewUpdates(btn, notify) {
     const t = c200Text;
     const updates = c200Updates();
-    const rows = updates.filter(row => row.name === 'adguardhome');
+    const allowed = new Set('adguardhome htop btop nano nano-full vim-full vim-runtime jq tree file ncdu iperf3 iotop lsof strace tcpdump tcpdump-mini tmux screen zip unzip zstd luci-i18n-adguardhome-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-tailscale-community-zh-cn luci-i18n-argon-config-zh-cn'.split(' '));
+    const rows = updates.filter(row => allowed.has(row.name));
     const skipped = updates.length - rows.length;
     if (!rows.length && skipped) return notify(t('No independent app updates. Use firmware OTA for remaining packages.', '没有独立应用更新，其余软件包请使用固件 OTA。'));
     if (!rows.length) return notify(t('Package lists refreshed. No updates found.', '软件列表已刷新，未找到更新。'));
@@ -58,7 +59,7 @@ function c200ReviewUpdates(btn, notify) {
     const reboot = E('input', {type:'checkbox', checked:'checked'});
     const progress = rpc.declare({ object: 'c200ota', method: 'progress', reject: true });
     const errors = {
-        blocked: t('App plan blocked. Check apps.plan or use firmware OTA.', '应用更新计划已阻止，请检查 apps.plan 或使用固件 OTA。'),
+        blocked: t('App plan blocked. Check apps.skipped and apps.plan or use firmware OTA.', '应用更新计划已阻止，请检查 apps.skipped 和 apps.plan 或使用固件 OTA。'),
         backup_failed: t('Config backup failed. Nothing installed.', '配置备份失败，未安装。'),
         restore_failed: t('Check config over SSH. Automatic reboot stopped.', '请通过 SSH 检查配置，已停止自动重启。'),
         busy: t('Package manager busy.', '软件管理器正忙。'),
@@ -81,7 +82,7 @@ function c200ReviewUpdates(btn, notify) {
         const msg = E('p', {class: 'spinning'}, t('Starting APK…', '正在启动 APK…'));
         ui.showModal(t('Update all', '全部更新'), [msg]);
         let attempts = 0, failures = 0, cancelButton;
-        function countdown(id, seconds) {
+        function countdown(id, seconds, detail) {
             if (!cancelButton) {
                 cancelButton = E('button', {type:'button', class:'btn', click: () => {
                     cancelButton.disabled = true;
@@ -95,7 +96,7 @@ function c200ReviewUpdates(btn, notify) {
                 }}, t('Cancel reboot', '取消重启'));
                 ui.showModal(t('Update finished', '更新完成'), [msg, cancelButton]);
             }
-            msg.textContent = t('Device reboot in ', '设备将在 ') + seconds + t(' seconds.', ' 秒后重启。');
+            msg.textContent = t('Device reboot in ', '设备将在 ') + seconds + t(' seconds.', ' 秒后重启。') + detail;
         }
         function watch(id) {
             window.setTimeout(function() {
@@ -106,14 +107,15 @@ function c200ReviewUpdates(btn, notify) {
                     if (parts[0] !== id)
                         return attempts < 6 ? watch(id) : finish(unknown);
                     const state = parts[1];
-                    if (state === 'done') return finish(t('APK finished. Refresh the list to check remaining updates.', 'APK 已执行完成，请刷新列表查看剩余更新。'));
-                    if (state === 'countdown') countdown(id, parts[2]);
+                    const detail = result.skipped ? t(' Skipped: ', ' 已跳过：') + result.skipped.trim().split(/\s+/).join(', ') : '';
+                    if (state === 'done') return finish(t('APK finished. Refresh the list to check remaining updates.', 'APK 已执行完成，请刷新列表查看剩余更新。') + detail);
+                    if (state === 'countdown') countdown(id, parts[2], detail);
                     if (state === 'rebooting') {
                         ui.hideModal();
                         notify(t('Reboot requested. Reconnect after startup.', '已请求重启，请在启动完成后重新连接。'));
                         return;
                     }
-                    if (errors[state]) return finish(errors[state]);
+                    if (errors[state]) return finish(errors[state] + detail);
                     if (!result.busy) return finish(unknown);
                     if (state === 'installing') msg.textContent = t('Installing packages…', '正在安装软件包…');
                     watch(id);
@@ -123,7 +125,7 @@ function c200ReviewUpdates(btn, notify) {
         start(names, reboot.checked ? "reboot" : "manual").then(res => res.id ? watch(res.id) : finish(unknown), () => finish(unknown));
     }
     ui.showModal(t('Update all', '全部更新') + ' (' + rows.length + ')', [
-        E('p', {}, t('AdGuard Home only. Other updates require firmware OTA. Skipped packages: ', '仅更新 AdGuard Home。其余请使用固件 OTA。跳过数量：') + skipped),
+        E('p', {}, t('Only listed apps passing dependency checks will upgrade. Excluded packages: ', '仅升级通过依赖检查的候选应用。已排除软件包数量：') + skipped),
         E('label', {}, [reboot, ' ', t('Reboot 30 seconds after successful changes. Closing this page will not cancel the reboot. Requires reboot permission.',
             '成功更新后 30 秒自动重启整机。关闭页面不会取消重启，需要重启权限。')]),
         E('pre', {style:'max-height:35vh;overflow:auto'}, [document.createTextNode(rows.map(row => row.name + '  ' + row.from + ' → ' + row.to).join('\n'))]),
