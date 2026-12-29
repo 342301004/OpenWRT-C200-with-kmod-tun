@@ -10,7 +10,7 @@ node <<'JS'
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const packages = { installed: {pkgs:{}}, available: {pkgs:{}} };
-let modal, notice, submitted, refresh, reload;
+let modal, notice, submitted, refresh, reload, timer, polls=0, starts=0;
 const calls = [];
 const data = [[], 'available', 'installed'];
 const ctx = {
@@ -27,16 +27,21 @@ const ctx = {
     document:{documentElement:{lang:'en'}, createTextNode:s=>s}, _:s=>s,
     E:(tag,attrs,children)=>({tag,attrs,children}),
     ui:{hideModal:()=>{modal=undefined},showModal:(title,items)=>{modal={title,items}},addNotification:(_,p)=>{notice=p.children[0]}},
+    window:{setTimeout:fn=>{timer=fn}},
     rpc:{declare:({method})=>names=>{
+        if (method==='progress') return ++polls===1
+            ? Promise.reject(new Error('rpcd offline'))
+            : Promise.resolve({state:'job done',busy:false});
+        starts++;
         assert.equal(method,'upgradeall');
         submitted=names;
-        return new Promise(()=>{});
+        return Promise.resolve({id:'job'});
     }}
 };
 vm.runInNewContext(require('fs').readFileSync('scripts/update-all.js','utf8'),ctx);
-function add(name, size) {
+function add(name) {
     packages.installed.pkgs[name]={version:1};
-    packages.available.pkgs[name]={version:2, size};
+    packages.available.pkgs[name]={version:2};
 }
 (async () => {
 const btn = {};
@@ -55,14 +60,14 @@ reload=()=>Promise.reject(new Error('parse failure'));
 await click();
 assert.match(notice,/parse failure/);
 assert.equal(submitted,undefined);
-reload=()=>{add('same',1);packages.available.pkgs.same.version=1};
+reload=()=>{add('same');packages.available.pkgs.same.version=1};
 await click();
 assert.match(notice,/No updates found/);
 const core = ['kernel','kmod-tun','base-files','busybox','libubus20261123','rpcd','luci-base','luci-app-package-manager','luci-theme-argon'];
 calls.length=0;
 reload=()=>Promise.resolve().then(()=>{
-    for(const name of core) add(name,1e9);
-    for(let i=1;i<=90;i++) add('pkg-'+i,1);
+    for(const name of core) add(name);
+    for(let i=1;i<=90;i++) add('pkg-'+i);
 });
 await click();
 assert.deepEqual(calls,['update','download','parse']);
@@ -72,13 +77,23 @@ assert.match(JSON.stringify(modal.items),/luci-app-package-manager/);
 assert.equal(submitted,undefined);
 modal.items.at(-1).children.at(-1).attrs.click();
 assert.deepEqual(submitted.split(' '),core.concat(Array.from({length:90},(_,i)=>'pkg-'+(i+1))).sort());
+ctx.updateLists=()=>Promise.resolve();
+await Promise.resolve();
+timer();
+await Promise.resolve();
+timer();
+await Promise.resolve();
+assert.equal(starts,1);
+assert.equal(polls,2);
+assert.equal(btn.disabled,false);
+assert.match(notice,/APK finished/);
 })().catch(err=>{console.error(err);process.exitCode=1});
 JS
 ! grep -q 'appButton' ota/view.js
 cd "$tmp"
 export PATH="$tmp:$PATH"
 printf '#!/bin/sh\nexit 0\n' > logger
-sed "s|/tmp/ipkg.lock|$tmp/ipkg.lock|" root/usr/share/c200-ota/apps > updater
+sed "s|/tmp/ipkg.lock|$tmp/ipkg.lock|;s|/etc/init.d/rpcd|$tmp/rpcd|" root/usr/share/c200-ota/apps > updater
 cat > apk <<'MOCK'
 #!/bin/sh
 set -eu
@@ -86,9 +101,16 @@ set -eu
 shift 3
 [ "$#" -gt 0 ]
 printf '%s\n' "$*" >> attempted
-[ "$SCENARIO" != failure ]
+case "$SCENARIO" in
+    stopped|broken|partial) rm -f running;;
+esac
+[ "$SCENARIO" != failure ] && [ "$SCENARIO" != partial ]
 MOCK
-chmod +x apk logger
+printf '#!/bin/sh\n[ "$1" = rpcd ] && test -f running\n' > pidof
+printf '#!/bin/sh\n[ "$1" = start ] || exit 1\necho start >> starts\n[ "$SCENARIO" != broken ] && touch running\n' > rpcd
+printf '#!/bin/sh\n[ -f running ] && echo session\n' > ubus
+printf '#!/bin/sh\nexit 0\n' > sleep
+chmod +x apk logger pidof rpcd ubus sleep
 export SCENARIO
 names="kernel kmod-tun base-files busybox libubus20261123 rpcd luci-base luci-app-package-manager luci-theme-argon $(seq 1 90 | sed 's/^/pkg-/' | paste -sd ' ')"
 run() {
@@ -108,4 +130,15 @@ run failure failed 1 "$names"
 run success done 0 "$names"
 test "$(wc -l < attempted)" = 2
 test "$(tail -1 attempted)" = "$names"
+test ! -f starts
+touch running
+run healthy done 0 "$names"
+test ! -f starts
+run stopped done 0 "$names"
+test -f running
+run partial failed 1 "$names"
+test -f running
+run broken rpcd_unavailable 1 "$names"
+test "$(wc -l < starts)" = 3
+grep -q "session object unavailable" apps.log
 echo apps-ok
