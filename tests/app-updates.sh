@@ -69,15 +69,20 @@ calls.length=0;
 reload=()=>Promise.resolve().then(()=>{
     for(const name of core) add(name);
     for(let i=1;i<=90;i++) add('pkg-'+i);
+    add('wpad-mbedtls'); add('netifd');
 });
 await click();
 assert.deepEqual(calls,['update','download','parse']);
 assert.equal(btn.disabled,false);
-assert.equal(modal.title,'Update all (99)');
-assert.match(JSON.stringify(modal.items),/luci-app-package-manager/);
+assert.equal(modal,undefined);
+assert.match(notice,/firmware OTA/);
+add('adguardhome');
+await click();
+assert.equal(modal.title,'Update all (1)');
+assert.doesNotMatch(JSON.stringify(modal.items),/luci-app-package-manager/);
 assert.equal(submitted,undefined);
 modal.items.at(-1).children.at(-1).attrs.click();
-assert.deepEqual(submitted.split(' '),core.concat(Array.from({length:90},(_,i)=>'pkg-'+(i+1))).sort());
+assert.equal(submitted,'adguardhome');
 ctx.updateLists=()=>Promise.resolve();
 await Promise.resolve();
 timer();
@@ -102,19 +107,43 @@ cd "$tmp"
 export PATH="$tmp:$PATH"
 printf '#!/bin/sh\nexit 0\n' > logger
 mkdir lock
-sed "s|/tmp/ipkg.lock|$tmp/ipkg.lock|;s|/sbin/reboot|$tmp/reboot|;s|/usr/share/luci/menu.d/|$tmp/|g;s|/www/luci-static/resources/view/|$tmp/|;s|/tmp/luci-indexcache|$tmp/luci-indexcache|" root/usr/share/c200-ota/apps > updater
+test -x root/etc/rc.d/S18c200-app-guard
+sed "s|/tmp/ipkg.lock|$tmp/ipkg.lock|;s|/sbin/reboot|$tmp/reboot|;s|/usr/share/c200-ota/app-guard|$tmp/guard|" root/usr/share/c200-ota/apps > updater
+sed "s|=/etc/|=$tmp/root/etc/|;s|=/usr/share/|=$tmp/root/usr/share/|" root/usr/share/c200-ota/app-guard > guard
+chmod +x guard
+cfg=root/etc/config
+base=root/etc/c200-app-backup
+for f in network wireless firewall dhcp tailscale; do echo original > "$cfg/$f"; done
+printf '#!/bin/sh\ntest "$SCENARIO" != invalidconfig\n' > uci
+printf '#!/bin/sh\necho "type AP"\n' > iw
+printf '#!/bin/sh\necho "inet 192.168.50.1/24 scope global"\n' > ip
+printf '#!/bin/sh\nexit 0\n' > pidof
+chmod +x uci iw ip pidof
 sed "s|/tmp/c200-ota|$tmp|g" root/usr/libexec/rpcd/c200ota > rpc
-grep -Fxq "$tmp/reboot || stop reboot_failed" updater
+grep -Fq "$tmp/reboot ||" updater
 if grep -q /sbin/reboot updater; then exit 1; fi
 cat > apk <<'MOCK'
 #!/bin/sh
 set -eu
-[ "$1" = upgrade ] && [ "$2" = --cache-max-age ] && [ "$3" = 1440 ] || exit 1
-shift 3
-[ "$#" -gt 0 ]
-printf '%s\n' "$*" >> attempted
-[ "$SCENARIO" = unchanged ] || echo '( 1/97) Upgrading tailscale (1 -> 2)'
-[ "$SCENARIO" != failure ]
+[ "$1" != info ] || exit 0
+[ "$1 $2 $3 $4" = "fix --upgrade --cache-max-age 1440" ]
+shift 4
+if [ "$1" = --simulate ]; then
+    [ "$2" = adguardhome ]
+    case "$SCENARIO" in
+        dependency) echo '(1/2) Installing libubus (1)' ;;
+        changed) [ ! -e apps.recheck ] || echo 'unexpected';;
+        unchanged) echo 'OK: no changes'; exit 0;;
+    esac
+else
+    test "$*" = adguardhome
+    echo "$*" >> attempted
+    echo wrong > root/etc/config/network
+    rm -f root/etc/config/wireless
+fi
+echo '(1/1) Upgrading adguardhome (1 -> 2)'
+echo 'OK: 240 packages'
+[ "$SCENARIO" != failure ] || [ "$1" = --simulate ]
 MOCK
 cat > sleep <<'MOCK'
 #!/bin/sh
@@ -130,7 +159,7 @@ printf '#!/bin/sh\necho reboot >> reboots\n[ "$SCENARIO" != broken ]\n' > reboot
 printf '#!/bin/sh\nexit 0\n' > sync
 chmod +x apk logger sleep jsonfilter reboot sync
 export SCENARIO
-names="kernel kmod-tun base-files busybox libubus20261123 rpcd luci-base luci-app-package-manager luci-theme-argon $(seq 1 90 | sed 's/^/pkg-/' | paste -sd ' ')"
+names=adguardhome
 run() {
     SCENARIO=$1
     rc=0
@@ -141,20 +170,22 @@ run() {
 }
 run invalid blocked 1 "--force"
 run invalid blocked 1 "pkg-1 --force"
+for f in wpad-mbedtls hostapd kernel netifd tailscale luci-base rpcd kmod-tun; do
+    run invalid blocked 1 "adguardhome $f"
+done
+run dependency blocked 1 "$names"
+run invalidconfig backup_failed 1 "$names"
+rm -f apps.recheck
+run changed blocked 1 "$names"
 run empty blocked 1 ""
 flock "$tmp/ipkg.lock" sh updater job "$names" && exit 1
 grep -qx 'job busy' apps.status
 test ! -f attempted
 run failure failed 1 "$names"
-menu=luci-app-package-manager.json
-view=package-manager-c200-123456789abc
-echo '{"admin/system/package-manager":{"action":{"path":"package-manager"},"depends":{"acl":["keep"]}}}' > "$menu"
-echo "{\"path\":\"$view\"}" > c200-software.json
-touch "$view.js" luci-indexcache.test
+grep -qx original "$cfg/network"
+grep -qx original "$cfg/wireless"
+test "$(stat -c %a "$base")" = 700
 run manual done 0 "$names" manual
-node -e 'const a=require("./luci-app-package-manager.json")["admin/system/package-manager"];if(a.action.path!==process.argv[1]||a.depends.acl[0]!=="keep")process.exit(1)' "$view"
-test ! -e luci-indexcache.test
-sed -i "s/$view/other-custom-view/" "$menu"
 test "$(wc -l < attempted)" = 2
 test "$(tail -1 attempted)" = "$names"
 run unchanged unchanged 0 "$names"
@@ -168,9 +199,32 @@ test "$(head -1 ticks)" = 'abc countdown 30'
 test "$(tail -1 ticks)" = 'abc countdown 1'
 test "$(wc -l < reboots)" = 1
 if echo '{}' | sh rpc call cancelreboot 2>/dev/null; then exit 1; fi
+test -f "$base/pending"
+./guard clear
 run broken reboot_failed 1 "$names"
 test "$(wc -l < reboots)" = 2
-grep -q 'other-custom-view' "$menu"
+test ! -e "$base/pending"
+./guard arm
+rm "$cfg/network"
+echo edited > "$cfg/wireless"
+printf '#!/bin/sh\nexit 0\n' > sleep
+printf '#!/bin/sh\necho session\n' > ubus
+chmod +x ubus
+./guard boot
+for n in $(seq 1 40); do
+    [ ! -s "$base/health" ] || break
+    /bin/sleep 0.1
+done
+test ! -e "$base/pending"
+grep -qx original "$cfg/network"
+grep -qx edited "$cfg/wireless"
+grep -q 'OK' "$base/health"
+./guard arm
+echo changed-version > root/usr/share/c200-ota/version
+rm "$cfg/network"
+if ./guard boot; then exit 1; fi
+test ! -e "$cfg/network"
+test ! -e "$base/pending"
 # Check the RPC boundary without starting a real daemon.
 cat > jsonfilter <<'MOCK'
 #!/bin/sh
@@ -178,7 +232,7 @@ case "$*" in
     *@.policy) echo "$POLICY";;
     *@.ubus_rpc_session) echo abc;;
     *@.access) cat;;
-    *@.names) echo tailscale;;
+    *@.names) echo adguardhome;;
 esac
 MOCK
 printf '#!/bin/sh\necho "$ALLOW"\n' > ubus
@@ -190,9 +244,9 @@ if echo '{}' | sh rpc call upgradeall; then exit 1; fi
 test ! -f launched
 ALLOW=true
 echo '{}' | sh rpc call upgradeall
-grep -q ' tailscale reboot$' launched
+grep -q ' adguardhome reboot$' launched
 POLICY=''
 ALLOW=false
 echo '{}' | sh rpc call upgradeall
-grep -q ' tailscale manual$' launched
+grep -q ' adguardhome manual$' launched
 echo apps-ok
