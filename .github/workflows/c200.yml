@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
           path: recipe
       - id: resolve
-        name: Resolve stable C-200, custom Argon master and iStore main
+        name: Resolve stable C-200 and Argon releases and iStore main
         shell: python
         env:
           RECIPE_HASH: ${{ hashFiles('recipe/.github/workflows/c200.yml', 'recipe/ota/**', 'recipe/scripts/**') }}
@@ -81,8 +81,11 @@ jobs:
           port = commit('WiFiGUY512/openwrt-arista', m[2])
           if not port.startswith(m[2]):
               raise ValueError('Arista commit mismatch')
-          theme = '342301004/luci-theme-argon'
-          argon = commit(theme, 'master')
+          theme = 'jerrykuku/luci-theme-argon'
+          version = get(theme + '/releases/latest')['tag_name']
+          if not re.fullmatch('[a-zA-Z0-9._-]+', version):
+              raise ValueError('Unexpected Argon tag')
+          argon = commit(theme, version)
           store = commit('istoreos/istore', 'main')
           pub = env['PUBLIC_KEY']
           recipe = env['RECIPE_HASH']
@@ -104,7 +107,7 @@ jobs:
               for k, v in dict(key=key, tag=tag, port=port, argon=argon, store=store,
                                build='yes' if reason == 'Build' else 'no').items():
                   print(f'{k}={v}', file=f)
-          summary = f'### {reason} — {key}\n\n- Arista {tag} {port}\n- Argon {theme}@master {argon}\n- iStore {store}\n'
+          summary = f'### {reason} — {key}\n\n- Arista {tag} {port}\n- Argon {version} {argon}\n- iStore {store}\n'
           with open(env['GITHUB_STEP_SUMMARY'], 'a') as f:
               print(summary, file=f)
           with open('attempt.txt', 'w') as f:
@@ -195,7 +198,7 @@ jobs:
           cp "$image" "$root/result/"
           cp "$manifest" "$root/result/$IMAGE_BASE.manifest"
           cd "$root/result"
-          printf "Arista %s %s\nArgon 342301004/luci-theme-argon %s\niStore %s\n" "$PORT_TAG" "$PORT_COMMIT" "$ARGON_REV" "$STORE_REV" > source.txt
+          printf "Arista %s %s\nArgon %s\niStore %s\n" "$PORT_TAG" "$PORT_COMMIT" "$ARGON_REV" "$STORE_REV" > source.txt
           cp "$root/port/main/config/ipq60xx.seed" .
           cp "$root/port/main/openwrt.lock" .
           sha256sum "$image" | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY"

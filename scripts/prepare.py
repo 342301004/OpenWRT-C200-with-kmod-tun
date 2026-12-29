@@ -1,8 +1,20 @@
 """Adapt a checked-out upstream Arista port for the C-200 firmware."""
 import hashlib
 import os
+import re
 import shlex
 from pathlib import Path
+
+# Keep the board port's compatible LuCI revision when changing feed ownership.
+lock = Path("main/openwrt.lock")
+data = lock.read_text()
+match = re.findall(r"^FEED_luci=[^\s^]+\^([0-9a-f]{40})$", data, re.M)
+if len(match) != 1:
+    raise SystemExit("Expected exactly one pinned LuCI revision")
+luci_rev = match[0]
+feed = f"FEED_luci=https://github.com/342301004/luci.git^{luci_rev}"
+lock.write_text(re.sub(r"^FEED_luci=.*$", feed, data, flags=re.M))
+print(feed)
 
 seed = Path("main/config/ipq60xx.seed")
 lines = seed.read_text().splitlines()
@@ -31,7 +43,7 @@ script = Path("main/build-main.sh")
 source = script.read_text()
 before('./scripts/feeds update -a', r'''echo "src-git istore https://github.com/istoreos/istore.git^${STORE_REV}" >> feeds.conf''')
 # Backport openwrt/packages@44a872e before indexing the pinned package feed.
-before('./scripts/feeds update -i', r'''ttyd_dir=feeds/packages/utils/ttyd
+before('./scripts/feeds update -i', f'test "$(git -C feeds/luci rev-parse HEAD)" = "{luci_rev}" || exit 1' + "\n" + r'''ttyd_dir=feeds/packages/utils/ttyd
 if grep -qx 'PKG_VERSION:=1[.]7[.]7' "$ttyd_dir/Makefile" && grep -qx 'PKG_RELEASE:=1' "$ttyd_dir/Makefile"; then
     mkdir -p "$ttyd_dir/patches"
     fix="$ttyd_dir/patches/110-run-libuv-loop-directly.patch"
@@ -58,7 +70,7 @@ version = hashlib.sha256((scripts / "update-all.js").read_bytes() + (scripts / "
 before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
 ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
 ./scripts/feeds install xz tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
-git clone https://github.com/342301004/luci-theme-argon.git package/luci-theme-argon
+git clone https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
 git -C package/luci-theme-argon checkout --detach "$ARGON_REV"
 test "$(git -C package/luci-theme-argon rev-parse HEAD)" = "$ARGON_REV"
 # Verify the prepared C-200 rootfs alongside its pre-strip package manifest.

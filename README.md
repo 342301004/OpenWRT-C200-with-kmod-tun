@@ -17,7 +17,7 @@ For **Arista C-200** access points running a compatible OpenWrt installation on 
 
 ## Configure services
 
-The firmware uses [our Argon theme](https://github.com/342301004/luci-theme-argon). LuCI starts in English. To select Simplified Chinese, Argon or Bootstrap, open **System → System → Language and Style**. An upgrade that keeps settings preserves an explicit language choice.
+The firmware uses [C-200 LuCI](https://github.com/342301004/luci) with the [upstream Argon theme](https://github.com/jerrykuku/luci-theme-argon). LuCI starts in English. To select Simplified Chinese, Argon or Bootstrap, open **System → System → Language and Style**. An upgrade that keeps settings preserves an explicit language choice.
 
 | Service | Setup |
 | --- | --- |
