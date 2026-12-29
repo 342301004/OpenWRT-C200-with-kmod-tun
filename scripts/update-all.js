@@ -56,7 +56,7 @@ function c200ReviewUpdates(btn, notify) {
         blocked: t('Invalid package request.', '软件包请求无效。'),
         busy: t('Package manager busy.', '软件管理器正忙。'),
         unsupported: t('apk unavailable.', 'apk 不可用。'),
-        rpcd_unavailable: t('APK completed but rpcd is unavailable. Check apps.log over SSH before retrying.', 'APK 已完成，但 rpcd 尚未恢复。请通过 SSH 检查 apps.log，勿重复更新。'),
+        service_unavailable: t('APK finished but a service is unavailable. Check /tmp/c200-ota/apps.log over SSH. Do not repeat the upgrade.', '软件包已更新，但有服务未恢复。请通过 SSH 查看 /tmp/c200-ota/apps.log，勿重复更新。'),
         failed: t('Some packages may have changed. Check /tmp/c200-ota/apps.log.', '可能有部分软件已更新，请查阅 /tmp/c200-ota/apps.log。')
     };
     const unknown = t('Status unknown. Check /tmp/c200-ota/apps.status before retrying.', '状态未知，重试前请检查 /tmp/c200-ota/apps.status。');
@@ -85,15 +85,16 @@ function c200ReviewUpdates(btn, notify) {
                     if (errors[state]) return finish(errors[state]);
                     if (!result.busy) return finish(unknown);
                     if (state === 'installing') msg.textContent = t('Installing packages…', '正在安装软件包…');
+                    if (state === 'recovering') msg.textContent = t('Checking services… Reconnect if prompted.', '正在检查服务，若提示登录请重新连接。');
                     watch(id);
-                }, () => ++failures < 10 ? watch(id) : finish(unknown));
+                }, () => ++failures < 40 ? watch(id) : finish(unknown));
             }, 1500);
         }
         start(names).then(res => res.id ? watch(res.id) : finish(unknown), () => finish(unknown));
     }
     ui.showModal(t('Update all', '全部更新') + ' (' + rows.length + ')', [
-        E('p', {}, t('Includes all pages and hidden matches. System and network updates may interrupt access or break the device. Back up first and use a local connection. No automatic rollback.',
-            '包含所有分页和筛选隐藏的更新。系统和网络组件更新可能导致断网或系统无法启动。请先备份并在本地操作，无法自动回滚。')),
+        E('p', {}, t('Includes all pages and hidden matches. System and network updates may interrupt access or break the device. Updated services may restart and disconnect Tailscale. Back up first and use a local connection. No automatic rollback.',
+            '包含所有分页和筛选隐藏的更新。系统和网络组件更新可能导致断网或系统无法启动。相关服务可能重启并断开 Tailscale。请先备份并在本地操作，无法自动回滚。')),
         E('pre', {style:'max-height:35vh;overflow:auto'}, [document.createTextNode(rows.map(row => row.name + '  ' + row.from + ' → ' + row.to).join('\n'))]),
         E('div', {class:'button-row'}, [
             E('button', {type:'button', class:'btn', click: () => ui.hideModal()}, _('Cancel')), ' ',
