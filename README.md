@@ -17,7 +17,7 @@ For **Arista C-200** access points running a compatible OpenWrt installation on 
 
 ## Configure services
 
-LuCI starts in English. To select Simplified Chinese, Argon or Bootstrap, open **System → System → Language and Style**. An upgrade that keeps settings preserves an explicit language choice.
+The firmware uses [our Argon theme](https://github.com/342301004/luci-theme-argon). LuCI starts in English. To select Simplified Chinese, Argon or Bootstrap, open **System → System → Language and Style**. An upgrade that keeps settings preserves an explicit language choice.
 
 | Service | Setup |
 | --- | --- |
@@ -42,6 +42,6 @@ OTA preserves settings and restarts the device. Network access will be interrupt
 
 ## Update installed packages
 
-In **System → Software**, select **Update all** next to **Configure apk** to refresh the package lists automatically. Review all installed packages with newer versions across all pages, including hidden entries. Review the skipped list before confirming. Leave the Software page package (luci-app-package-manager), core services, libraries and other protected packages to firmware OTA. Manually upgrading the package manager can remove the custom button. This action is manual and independent of the firmware schedule.
+In **System → Software**, select **Update all** next to **Configure apk** to refresh the package lists automatically. Review all installed packages with newer versions across all pages, including hidden entries. Review the skipped list before confirming. Leave the Software page package (luci-app-package-manager), core services, libraries and other protected packages to firmware OTA. If a manual APK replacement restores the stock menu, open `/cgi-bin/luci/admin/system/c200-software` on the same router to access the firmware copy. It requires the same LuCI permissions. This action is manual and independent of the firmware schedule.
 
 Use a local connection and keep an offline backup. System package changes can break connectivity or prevent booting. There is no automatic rollback. Prefer firmware OTA for system-wide changes. The updater requires 64 MiB free on the overlay. It stops on kernel replacement, dependency conflicts, removals, downgrades or unexpected simulated operations. Refresh the list after reconnecting. Check `/tmp/c200-ota/apps.status`, `apps.plan` and `apps.log` in the same directory before retrying an interrupted session.
