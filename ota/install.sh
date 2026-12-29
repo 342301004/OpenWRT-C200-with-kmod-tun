@@ -3,6 +3,10 @@ set -euo pipefail
 src=$(dirname "$0")
 dst=$1
 mkdir -p "$dst"/{usr/share/{c200-ota,luci/menu.d,rpcd/acl.d},usr/libexec/rpcd,usr/sbin,etc/{uci-defaults,config},lib/upgrade/keep.d,www/luci-static/resources/view/system}
+mkdir -p "$dst/etc/rc.d"
+install -m755 "$src/app-guard" "$dst/usr/share/c200-ota/app-guard"
+# Run before network startup. OpenWrt invokes S* with the boot argument.
+ln -sf ../../usr/share/c200-ota/app-guard "$dst/etc/rc.d/S18c200-app-guard"
 install -m755 "$src/apps" "$dst/usr/share/c200-ota/apps"
 install -m755 "$src/client" "$dst/usr/sbin/c200-ota"
 install -m755 "$src/schedule" "$dst/usr/share/c200-ota/schedule"
