@@ -4,6 +4,9 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bash ota/install.sh "$tmp/root" 274 1 /dev/null
+allowed=$(sed -n 's/^allowed="\(.*\)"$/\1/p' ota/apps)
+test -n "$allowed"
+grep -Fq "new Set('$allowed'.split(' '))" scripts/update-all.js
 node --check ota/view.js
 node --check scripts/update-all.js
 node <<'JS'
@@ -32,7 +35,7 @@ const ctx = {
         if(method==='cancelreboot'){assert.equal(names,'job');return Promise.resolve({cancelled:true})}
         if (method==='progress') return ++polls===1
             ? Promise.reject(new Error('rpcd offline'))
-            : Promise.resolve(polls===2 ? {state:'job countdown 30',busy:true} : {state:'job cancelled',busy:false});
+            : Promise.resolve(polls===2 ? {state:'job countdown 30',skipped:'htop',busy:true} : {state:'job cancelled',busy:false});
         starts++;
         assert.equal(method,'upgradeall');
         assert.equal(policy,'reboot');submitted=names;
@@ -76,13 +79,13 @@ assert.deepEqual(calls,['update','download','parse']);
 assert.equal(btn.disabled,false);
 assert.equal(modal,undefined);
 assert.match(notice,/firmware OTA/);
-add('adguardhome');
+add('adguardhome'); add('htop'); add('tailscale'); add('ttyd');
 await click();
-assert.equal(modal.title,'Update all (1)');
+assert.equal(modal.title,'Update all (2)');
 assert.doesNotMatch(JSON.stringify(modal.items),/luci-app-package-manager/);
 assert.equal(submitted,undefined);
 modal.items.at(-1).children.at(-1).attrs.click();
-assert.equal(submitted,'adguardhome');
+assert.equal(submitted,'adguardhome htop');
 ctx.updateLists=()=>Promise.resolve();
 await Promise.resolve();
 timer();
@@ -90,7 +93,7 @@ await Promise.resolve();
 timer();
 await Promise.resolve();
 assert.equal(modal.title,'Update finished');
-assert.match(modal.items[0].textContent,/30/);
+assert.match(modal.items[0].textContent,/30.*Skipped: htop/);
 modal.items[1].attrs.click();
 await Promise.resolve();
 assert.equal(modal.items[1].textContent,'Reboot cancelled');
@@ -129,21 +132,30 @@ set -eu
 [ "$1 $2 $3 $4" = "fix --upgrade --cache-max-age 1440" ]
 shift 4
 if [ "$1" = --simulate ]; then
-    [ "$2" = adguardhome ]
+    shift
+    case "$SCENARIO:$*" in
+        partial:htop) echo '(1/2) Installing libc (2)';;
+        joint:*" "*) echo '(1/2) Upgrading netifd (1 -> 2)';;
+        duplicate:*" "*) echo '(1/2) Upgrading htop (1 -> 2)'; echo '(2/2) Upgrading htop (1 -> 2)'; echo 'OK: done'; exit 0;;
+    esac
     case "$SCENARIO" in
         dependency) echo '(1/2) Installing libubus (1)' ;;
         changed) [ ! -e apps.recheck ] || echo 'unexpected';;
         unchanged) echo 'OK: no changes'; exit 0;;
     esac
 else
-    test "$*" = adguardhome
+    [ "$SCENARIO" != unexpected ] || echo unexpected
     echo "$*" >> attempted
     echo wrong > root/etc/config/network
     rm -f root/etc/config/wireless
 fi
-echo '(1/1) Upgrading adguardhome (1 -> 2)'
+n=0
+for pkg do
+    n=$((n + 1))
+    printf '(%2d/%d) Upgrading %s (1 -> 2)\n' "$n" "$#" "$pkg"
+done
 echo 'OK: 240 packages'
-[ "$SCENARIO" != failure ] || [ "$1" = --simulate ]
+[ "$SCENARIO" != failure ] || [ ! -f attempted ]
 MOCK
 cat > sleep <<'MOCK'
 #!/bin/sh
@@ -173,6 +185,10 @@ run invalid blocked 1 "pkg-1 --force"
 for f in wpad-mbedtls hostapd kernel netifd tailscale luci-base rpcd kmod-tun; do
     run invalid blocked 1 "adguardhome $f"
 done
+run invalid blocked 1 'adguardhome adguardhome'
+run invalid blocked 1 'htop *'
+run joint blocked 1 'adguardhome htop'
+run duplicate blocked 1 'adguardhome htop'
 run dependency blocked 1 "$names"
 run invalidconfig backup_failed 1 "$names"
 rm -f apps.recheck
@@ -189,6 +205,13 @@ run manual done 0 "$names" manual
 test "$(wc -l < attempted)" = 2
 test "$(tail -1 attempted)" = "$names"
 run unchanged unchanged 0 "$names"
+test ! -s ticks
+run multi done 0 'adguardhome htop nano' manual
+test "$(tail -1 attempted)" = 'adguardhome htop nano'
+run partial done 0 'adguardhome htop' manual
+test "$(tail -1 attempted)" = adguardhome
+grep -qx htop apps.skipped
+run unexpected failed 1 'htop'
 test ! -s ticks
 run cancel cancelled 0 "$names"
 grep -q '"cancelled":true' cancelled
