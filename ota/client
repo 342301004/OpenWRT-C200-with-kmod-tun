@@ -87,7 +87,7 @@ apply() {
 mkdir lock 2>/dev/null || exit 1
 trap 'rmdir "$dir/lock"' EXIT
 if [ "$1" = apps ]; then
-    /usr/share/c200-ota/apps "$2" "$3"
+    /usr/share/c200-ota/apps "$2" "$3" "${4:-manual}"
     exit 0
 fi
 channel=$(uci -q get c200ota.main.channel || echo stable)
@@ -126,3 +126,4 @@ case "$1" in
     elif [ ! -s ready ]; then check; fi;;
   *) exit 1;;
 esac
+
