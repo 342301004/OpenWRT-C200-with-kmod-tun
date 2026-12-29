@@ -59,7 +59,9 @@ assert.equal(submitted,undefined);
 reload=()=>{add('same',1);packages.available.pkgs.same.version=1};
 await click();
 assert.match(notice,/No updates found/);
-reload=()=>{add('kernel',1e9);add('kmod-tun',1e9)};
+const policy = require('fs').readFileSync('ota/apps','utf8').match(/ +([^ ]+)\) echo "Firmware OTA required:/)[1];
+reload=()=>{for(const pattern of policy.split('|')) add(pattern.replace('*','example'),1e9)};
+
 await click();
 assert.match(notice,/firmware OTA/);
 assert.equal(modal,undefined);
@@ -72,7 +74,7 @@ await click();
 assert.deepEqual(calls,['update','download','parse']);
 assert.equal(btn.disabled,false);
 assert.equal(modal.title,'Update all (99)');
-assert.match(JSON.stringify(modal.items),/kernel, kmod-tun/);
+assert.match(JSON.stringify(modal.items),/luci-app-package-manager/);
 assert.equal(submitted,undefined);
 modal.items.at(-1).children.at(-1).attrs.click();
 assert.deepEqual(submitted.split(' '),Array.from({length:99},(_,i)=>'pkg-'+(i+1)).sort());
@@ -97,10 +99,10 @@ if [ "$1" = --simulate ]; then
             if [ "$1" = omitted ]; then shift
             elif [ "$SCENARIO" = changed ]; then echo '(1/1) Removing libc'; exit 0
             fi
-            SCENARIO=abi;;
+            SCENARIO=ordinary;;
     esac
     n=$#
-    case "$SCENARIO" in abi|wrong|unrelated) n=$((n+1));; esac
+    case "$SCENARIO" in unrelated) n=$((n+1));; esac
     i=0
     for pkg do
         i=$((i+1))
@@ -109,7 +111,6 @@ if [ "$1" = --simulate ]; then
             i=7
         fi
         v=2
-        if [ "$pkg" = ubus ] && [ "$SCENARIO" = abi ]; then v=2026.11.23~faa929a7-r1; fi
         printf '(%2d/%d) Upgrading %s (1 -> %s)\n' "$i" "$n" "$pkg" "$v"
     done
     case "$SCENARIO" in
@@ -118,16 +119,21 @@ if [ "$1" = --simulate ]; then
         conflict) exit 1;;
         unsafe) echo '(100/100) Removing libc';;
         indirect) echo '(100/100) Upgrading kernel (1 -> 2)';;
+        replace) echo '(100/100) Upgrading luci-app-package-manager (1 -> 2)';;
         extra) echo '(100/100) Upgrading other (1 -> 2)';;
     esac
     echo 'OK: 100 packages'
 else
-    if [ "$SCENARIO" = abi ] || [ "$SCENARIO" = omitted ]; then test "$#" = 96; else test "$#" = 99; fi
+    test "$#" = 99
     echo "$*" >> attempted
+    case "$SCENARIO" in recover|unavailable) rm running-rpcd;; esac
     [ "$SCENARIO" != failure ]
 fi
 MOCK
-chmod +x apk df logger
+printf '#!/bin/sh\ntest -f "running-$1"\n' > pidof
+printf '#!/bin/sh\necho started >> recovered\ntouch running-rpcd\n' > rpcd
+sed -i "s|/etc/init.d/|$tmp/|g" updater
+chmod +x apk df logger pidof rpcd
 export SCENARIO
 names=$(seq 1 99 | sed 's/^/pkg-/' | paste -sd ' ')
 run() {
@@ -147,26 +153,34 @@ test ! -f apps.plan
 run module protected 1 "pkg-1 kmod-tun"
 run empty blocked 1 ""
 SPACE=100 run small space 1 "$names"
-abi_names="$(seq 1 95 | sed 's/^/pkg-/' | paste -sd ' ') ubus"
-run wrong blocked 1 "$abi_names"
+for pkg in luci-app-package-manager luci-base libubus20261123 ubus rpcd uhttpd busybox dropbear base-files procd firewall4 tailscale ttyd; do
+    run protected protected 1 "pkg-1 $pkg"
+    test ! -f apps.plan
+done
+run replace blocked 1 "$names"
 run unrelated blocked 1 "$names"
 run kmod blocked 1 "$names"
 run downgrade blocked 1 "$names"
 grep -qx 'job blocked libc' apps.status
 run none unchanged 0 "one two"
 grep -qx 'job unchanged one two' apps.status
-run changed changed 1 "omitted $abi_names"
+run changed changed 1 "omitted $names"
 test ! -f attempted
-run omitted done 0 "omitted $abi_names"
+run omitted done 0 "omitted $names"
 grep -qx 'job done omitted' apps.status
-test "$(cat attempted)" = "$abi_names"
+test "$(cat attempted)" = "$names"
 cmp apps.plan apps.recheck
-rm attempted
-run abi done 0 "$abi_names"
-test "$(cat attempted)" = "$abi_names"
 rm attempted
 run failure failed 1 "$names"
 run success done 0 "$names"
 test "$(wc -l < attempted)" = 2
 test "$(tail -1 attempted)" = "$names"
+test ! -f recovered
+touch running-rpcd
+run recover done 0 "$names"
+test "$(cat recovered)" = started
+test -f running-rpcd
+printf "#!/bin/sh\nexit 1\n" > rpcd
+run unavailable management 1 "$names"
+grep -q "rpcd is still unavailable" apps.log
 echo apps-ok
