@@ -4,9 +4,13 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bash ota/install.sh "$tmp/root" 274 1 /dev/null
-allowed=$(sed -n 's/^allowed="\(.*\)"$/\1/p' ota/apps)
-test -n "$allowed"
-grep -Fq "new Set('$allowed'.split(' '))" scripts/update-all.js
+# Exercise the actual view generator, including its policy and backup route.
+export C200_VIEW="$tmp/package-manager-c200-test.js"
+printf '%s\n' 'return view.extend({buttons: [' "handleConfig('Configure %s')" ']});' > "$C200_VIEW"
+echo '{"admin/system/package-manager":{"action":{"type":"view","path":"package-manager"},"depends":{"acl":["software"]}}}' > "$tmp/menu"
+python3 scripts/software.py "$C200_VIEW" "$tmp/menu" "$tmp/backup"
+grep -q package-manager-c200-test "$tmp/backup"
+node --check "$C200_VIEW"
 node --check ota/view.js
 node --check scripts/update-all.js
 node <<'JS'
@@ -42,7 +46,8 @@ const ctx = {
         return Promise.resolve({id:'job'});
     }}
 };
-vm.runInNewContext(require('fs').readFileSync('scripts/update-all.js','utf8'),ctx);
+const generated = require('fs').readFileSync(process.env.C200_VIEW,'utf8');
+vm.runInNewContext(generated.split('return view.extend({')[0],ctx);
 function add(name) {
     packages.installed.pkgs[name]={version:1};
     packages.available.pkgs[name]={version:2};
