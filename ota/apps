@@ -17,41 +17,76 @@ report() {
 }
 stop() { report "$1"; exit 1; }
 exec > apps.log 2>&1
+: > apps.skipped
 report checking
 command -v apk >/dev/null || stop unsupported
-[ "$names" = adguardhome ] || stop blocked
+# Only standalone tools, application translations and AdGuard Home.
+# Keep this list in sync with scripts/update-all.js (tested at build time).
+allowed="adguardhome htop btop nano nano-full vim-full vim-runtime jq tree file ncdu iperf3 iotop lsof strace tcpdump tcpdump-mini tmux screen zip unzip zstd luci-i18n-adguardhome-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-tailscale-community-zh-cn luci-i18n-argon-config-zh-cn"
+set -- $names
+[ "$#" -gt 0 ] || stop blocked
+seen=""
+for pkg do
+    case " $allowed " in *" $pkg "*) ;; *) stop blocked;; esac
+    case " $seen " in *" $pkg "*) stop blocked;; esac
+    seen="$seen $pkg"
+done
 guard=/usr/share/c200-ota/app-guard
 exec 9>/tmp/ipkg.lock
 flock -n 9 || stop busy
-apk info -e adguardhome >/dev/null || stop blocked
-# No implicit apk self-upgrade. Fail closed on dependency changes or unknown output.
-plan() {
-    apk fix --upgrade --cache-max-age 1440 --simulate adguardhome > "$1" 2>&1 || return 1
-    awk '
-        /^\([[:space:]]*1\/1\) Upgrading adguardhome \(/ { n++; next }
+# Require exactly one upgrade per selected name, including in the joint plan.
+# No install, removal, reinstall, downgrade, extra dependency or unknown output.
+check_plan() {
+    awk -v expected="$2" '
+        BEGIN { total=split(expected,p," "); for(i=1;i<=total;i++) wanted[p[i]]=1 }
+        /^\([[:space:]]*[0-9]+\/[0-9]+\) Upgrading [a-z0-9+._-]+ \([^()]+\)$/ {
+            sub(/^\([[:space:]]+/, "(")
+            n++
+            indexText="(" n "/" total ")"
+            if (ok || !wanted[$3] || seen[$3]++ || $1!=indexText) bad=1
+            next
+        }
         /^OK:/ { ok++; next }
         NF { bad=1 }
-        END { exit (bad || ok!=1 || n>1) }
+        END { exit (bad || ok!=1 || n!=total) }
     ' "$1"
 }
-plan apps.plan || stop blocked
-if ! grep -q ' Upgrading adguardhome ' apps.plan; then
+simulate() {
+    out=$1
+    shift
+    apk fix --upgrade --cache-max-age 1440 --simulate "$@" > "$out" 2>&1
+}
+selected=""
+blocked=0
+for pkg do
+    if apk info -e "$pkg" >/dev/null && simulate apps.single "$pkg"; then
+        if check_plan apps.single "$pkg"; then
+            selected="${selected:+$selected }$pkg"
+            continue
+        fi
+        if [ "$(grep -c . apps.single)" = 1 ] && grep -q '^OK:' apps.single; then
+            continue
+        fi
+    fi
+    echo "$pkg" >> apps.skipped
+    blocked=1
+done
+if [ -z "$selected" ]; then
+    [ "$blocked" = 0 ] || stop blocked
     report unchanged
     exit 0
 fi
+set -- $selected
+simulate apps.plan "$@" && check_plan apps.plan "$selected" || stop blocked
 "$guard" save || stop backup_failed
-plan apps.recheck || stop blocked
+simulate apps.recheck "$@" && check_plan apps.recheck "$selected" || stop blocked
 [ "$(cat apps.plan)" = "$(cat apps.recheck)" ] || stop blocked
 report installing
 result=done
-apk fix --upgrade --cache-max-age 1440 adguardhome || result=failed
+apk fix --upgrade --cache-max-age 1440 "$@" > apps.result 2>&1 || result=failed
 "$guard" verify || stop restore_failed
-[ "$result" = done ] || stop failed
-# APK can return success when no candidate actually changed.
-if ! grep -Eq '^\([[:space:]]*[0-9]+/[0-9]+\) (Upgrading|Installing|Reinstalling) ' apps.log; then
-    report unchanged
-    exit 0
-fi
+cat apps.result
+[ "$result" = done ] && check_plan apps.result "$selected" || stop failed
 if [ "$policy" != reboot ]; then
     report done
     exit 0

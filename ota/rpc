@@ -9,6 +9,7 @@ call)
         . /usr/share/libubox/jshn.sh
         json_init
         if [ "$2" = progress ]; then
+            json_add_string skipped "$(cat "$dir/apps.skipped" 2>/dev/null)"
             json_add_string state "$(cat "$dir/apps.status" 2>/dev/null || echo idle)"
         else
             read -r build serial < /usr/share/c200-ota/version
