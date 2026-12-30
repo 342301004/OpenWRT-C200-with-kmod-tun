@@ -1,6 +1,7 @@
 """Build a firmware-owned Software view and a hidden backup route."""
 from pathlib import Path
 import json
+import re
 import sys
 
 view = Path(sys.argv[1])
@@ -15,7 +16,14 @@ lines[i] = lines[i].rstrip().rstrip(",") + ", ' ',\n" + (
     "class: 'btn cbi-button-action', disabled: isReadonlyView, click: c200UpdateAll }, "
     "c200Text('Update all', '全部更新')) : ''\n"
 )
-helpers = Path(__file__).with_name("update-all.js").read_text()
+scripts = Path(__file__).resolve().parent
+policy = (scripts.parent / 'ota/apps').read_text()
+matches = re.findall(r'^allowed="([a-z0-9+._ -]+)"$', policy, re.M)
+names = matches[0].split() if len(matches) == 1 else []
+if not names or len(names) != len(set(names)) or any(not name[0].isalnum() for name in names):
+    raise SystemExit("Invalid or duplicate Update all package names")
+helpers = (scripts / "update-all.js").read_text()
+helpers = helpers.replace("C200_ALLOWED_APPS", json.dumps(names))
 output = "".join(lines)
 view.write_text(output.replace("return view.extend({", helpers + "\nreturn view.extend({"))
 
