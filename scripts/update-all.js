@@ -48,7 +48,7 @@ function c200UpdateAll(ev) {
 function c200ReviewUpdates(btn, notify) {
     const t = c200Text;
     const updates = c200Updates();
-    const allowed = new Set('adguardhome htop btop nano nano-full vim-full vim-runtime jq tree file ncdu iperf3 iotop lsof strace tcpdump tcpdump-mini tmux screen zip unzip zstd luci-i18n-adguardhome-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-tailscale-community-zh-cn luci-i18n-argon-config-zh-cn'.split(' '));
+    const allowed = new Set(C200_ALLOWED_APPS);
     const rows = updates.filter(row => allowed.has(row.name));
     const skipped = updates.length - rows.length;
     if (!rows.length && skipped) return notify(t('No independent app updates. Use firmware OTA for remaining packages.', '没有独立应用更新，其余软件包请使用固件 OTA。'));
