@@ -21,7 +21,7 @@ exec > apps.log 2>&1
 report checking
 command -v apk >/dev/null || stop unsupported
 # Only standalone tools, application translations and AdGuard Home.
-# Keep this list in sync with scripts/update-all.js (tested at build time).
+# scripts/software.py embeds this same policy in LuCI.
 allowed="adguardhome htop btop nano nano-full vim-full vim-runtime jq tree file ncdu iperf3 iotop lsof strace tcpdump tcpdump-mini tmux screen zip unzip zstd luci-i18n-adguardhome-zh-cn luci-i18n-ttyd-zh-cn luci-i18n-tailscale-community-zh-cn luci-i18n-argon-config-zh-cn"
 set -- $names
 [ "$#" -gt 0 ] || stop blocked
@@ -51,13 +51,15 @@ check_plan() {
         END { exit (bad || ok!=1 || n!=total) }
     ' "$1"
 }
+upgrade() {
+    apk fix --upgrade --cache-max-age 1440 "$@"
+}
 simulate() {
     out=$1
     shift
-    apk fix --upgrade --cache-max-age 1440 --simulate "$@" > "$out" 2>&1
+    upgrade --simulate "$@" > "$out" 2>&1
 }
 selected=""
-blocked=0
 for pkg do
     if apk info -e "$pkg" >/dev/null && simulate apps.single "$pkg"; then
         if check_plan apps.single "$pkg"; then
@@ -69,10 +71,9 @@ for pkg do
         fi
     fi
     echo "$pkg" >> apps.skipped
-    blocked=1
 done
 if [ -z "$selected" ]; then
-    [ "$blocked" = 0 ] || stop blocked
+    [ ! -s apps.skipped ] || stop blocked
     report unchanged
     exit 0
 fi
@@ -83,7 +84,7 @@ simulate apps.recheck "$@" && check_plan apps.recheck "$selected" || stop blocke
 [ "$(cat apps.plan)" = "$(cat apps.recheck)" ] || stop blocked
 report installing
 result=done
-apk fix --upgrade --cache-max-age 1440 "$@" > apps.result 2>&1 || result=failed
+upgrade "$@" > apps.result 2>&1 || result=failed
 "$guard" verify || stop restore_failed
 cat apps.result
 [ "$result" = done ] && check_plan apps.result "$selected" || stop failed

@@ -66,7 +66,8 @@ fi''')
 scripts = Path(__file__).resolve().parent
 patcher = shlex.quote(str(scripts / "software.py"))
 # Invalidate the browser cache when the embedded Software action changes.
-version = hashlib.sha256((scripts / "update-all.js").read_bytes() + (scripts / "software.py").read_bytes()).hexdigest()[:12]
+view_inputs = (scripts / "update-all.js", scripts / "software.py", scripts.parent / "ota/apps")
+version = hashlib.sha256(b"".join(path.read_bytes() for path in view_inputs)).hexdigest()[:12]
 before('# 6. configure and build', r'''test "$(git -C feeds/istore rev-parse HEAD)" = "$STORE_REV"
 ./scripts/feeds install -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
 ./scripts/feeds install xz tar luci-compat luci-app-ttyd luci-app-adguardhome luci-app-tailscale-community ttyd adguardhome tailscale coreutils wget
