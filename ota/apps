@@ -37,7 +37,7 @@ flock -n 9 || stop busy
 # Require exactly one upgrade per selected name, including in the joint plan.
 # No install, removal, reinstall, downgrade, extra dependency or unknown output.
 check_plan() {
-    awk -v expected="$2" '
+    awk -v expected="$2" -v result_file="$1" '
         BEGIN { total=split(expected,p," "); for(i=1;i<=total;i++) wanted[p[i]]=1 }
         /^\([[:space:]]*[0-9]+\/[0-9]+\) Upgrading [a-z0-9+._-]+ \([^()]+\)$/ {
             sub(/^\([[:space:]]+/, "(")
@@ -45,6 +45,11 @@ check_plan() {
             indexText="(" n "/" total ")"
             if (ok || !wanted[$3] || seen[$3]++ || $1!=indexText) bad=1
             next
+        }
+        # OpenWrt runs this package hook only during the actual install.
+        result_file=="apps.result" && seen["adguardhome"] && !ok {
+            if ($0=="Restarting AdGuard Home..." && !restart++) next
+            if ($0 ~ /^Executing adguardhome-[0-9][0-9a-zA-Z.+_~-]*[.]post-(install|upgrade)$/ && !hook++) next
         }
         /^OK:/ { ok++; next }
         NF { bad=1 }

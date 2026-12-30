@@ -2,13 +2,41 @@
 # Private, rotating snapshot. Never source saved configuration.
 set -eu
 umask 077
-base=/etc/c200-app-backup
-cfg=/etc/config
+etc=/etc
+base=$etc/c200-app-backup
+cfg=$etc/config
 version=/usr/share/c200-ota/version
+bridges="br-lan br-wifi"
 required="network wireless dhcp firewall c200ota"
-files="$required tailscale dropbear uhttpd rpcd luci ttyd"
+files="$required tailscale dropbear uhttpd rpcd luci ttyd adguardhome"
 valid() {
     [ -s "$1/$2" ] && uci -q -c "$1" export "$2" >/dev/null
+}
+# Only handle persistent, local AdGuard configs. Never follow a custom
+# path into arbitrary system files or silently omit an active config.
+agh_path() {
+    file=$(uci -q -c "$1" get adguardhome.config.config || :)
+    [ -n "$file" ] || file=$(uci -q -c "$1" get adguardhome.config.config_file || :)
+    file=${file:-/etc/adguardhome/adguardhome.yaml}
+    case "$file" in
+        /etc/adguardhome.yaml) ;;
+        /etc/adguardhome/*.yaml|/etc/adguardhome/*.yml)
+            [ "${file%/*}" = /etc/adguardhome ] && [ ! -L "$etc/adguardhome" ] || exit 1;;
+        *) exit 1;;
+    esac
+    yaml="$etc/${file#/etc/}"
+    [ ! -L "$yaml" ] && { [ ! -e "$yaml" ] || [ -f "$yaml" ]; } || exit 1
+}
+# Publish files atomically, preserving the service account and permissions.
+replace_file() {
+    tmp=$(mktemp "${2%/*}/.c200.XXXXXX")
+    cp -p "$1" "$tmp" && mv -f "$tmp" "$2" || { rm -f "$tmp"; exit 1; }
+}
+addresses() {
+    ip -4 addr show dev "$1" 2>/dev/null | awk '$1=="inet"{print $2}'
+}
+ap_count() {
+    iw dev 2>/dev/null | awk '/type AP$/{n++} END{print n+0}'
 }
 snapshot() {
     mkdir -p "$base"
@@ -16,18 +44,27 @@ snapshot() {
     [ ! -e "$base/pending" ] || exit 1
     stage=$(mktemp -d "$base/tmp.XXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    for f in $required; do valid "$cfg" "$f" || exit 1; done
+    for f in $required; do [ -s "$cfg/$f" ] || exit 1; done
     for f in $files; do
         [ -f "$cfg/$f" ] || continue
-        cp "$cfg/$f" "$stage/$f"
+        cp -p "$cfg/$f" "$stage/$f"
         valid "$stage" "$f" || exit 1
     done
-    cp "$version" "$stage/version"
-    ip -4 addr show dev br-lan 2>/dev/null | awk '/inet /{print $2}' > "$stage/lan"
-    iw dev 2>/dev/null | awk '/type AP$/{n++} END{print n+0}' > "$stage/aps"
-    for p in dnsmasq dropbear uhttpd rpcd tailscaled; do
+    for p in dnsmasq dropbear uhttpd rpcd tailscaled AdGuardHome; do
         if pidof "$p" >/dev/null; then echo "$p"; fi
     done > "$stage/services"
+    agh_path "$stage"
+    if [ -s "$yaml" ]; then
+        cp -p "$yaml" "$stage/AdGuardHome.yaml"
+        [ -s "$stage/AdGuardHome.yaml" ] || exit 1
+    elif grep -qx AdGuardHome "$stage/services" || [ -e "$yaml" ]; then
+        exit 1
+    fi
+    cp "$version" "$stage/version"
+    for dev in $bridges; do
+        addresses "$dev" > "$stage/$dev"
+    done
+    ap_count > "$stage/aps"
     rm -rf "$base/previous"
     if [ -d "$base/current" ]; then mv "$base/current" "$base/previous"; fi
     mv "$stage" "$base/current"
@@ -46,25 +83,40 @@ restore() {
         # At boot never overwrite valid edits made after the transaction.
         if [ "$1" = boot ] && valid "$cfg" "$f"; then continue; fi
         valid "$saved" "$f" || exit 1
-        tmp=$(mktemp "$cfg/.c200.XXXXXX")
-        cp "$saved/$f" "$tmp"
-        mv -f "$tmp" "$cfg/$f"
+        replace_file "$saved/$f" "$cfg/$f"
         logger -t c200-apps "restored $f ($1)" || :
     done
+    [ -f "$saved/AdGuardHome.yaml" ] || return 0
+    [ -s "$saved/AdGuardHome.yaml" ] || exit 1
+    agh_path "$saved"
+    # A new version may migrate its schema. Leave nonempty YAML intact.
+    if [ ! -s "$yaml" ]; then
+        mkdir -p "${yaml%/*}"
+        replace_file "$saved/AdGuardHome.yaml" "$yaml"
+        logger -t c200-apps "restored AdGuard Home YAML ($1)" || :
+    fi
 }
 health() {
     issues=
     while read -r p; do
         pidof "$p" >/dev/null || issues="$issues $p"
     done < "$saved/services"
-    while read -r addr; do
-        ip -4 addr show dev br-lan | grep -Fq "inet $addr " || issues="$issues LAN"
-    done < "$saved/lan"
-    count=$(iw dev 2>/dev/null | awk '/type AP$/{n++} END{print n+0}')
-    [ "$count" -ge "$(cat "$saved/aps")" ] || issues="$issues Wi-Fi"
+    for dev in $bridges; do
+        [ -s "$saved/$dev" ] || continue
+        current=$(addresses "$dev")
+        # A DHCP uplink can legitimately receive a different lease.
+        if [ "$dev" = br-lan ] && [ "$(uci -q get network.lan.proto || :)" = dhcp ]; then
+            [ -n "$current" ] || issues="$issues $dev"
+            continue
+        fi
+        while read -r addr; do
+            echo "$current" | grep -Fxq "$addr" || { issues="$issues $dev"; break; }
+        done < "$saved/$dev"
+    done
+    [ "$(ap_count)" -ge "$(cat "$saved/aps")" ] || issues="$issues Wi-Fi"
     ubus -t 3 list session | grep -qx session || issues="$issues session"
-    if grep -qx tailscaled "$saved/services"; then
-        ip -4 addr show dev tailscale0 | grep -q 'inet ' || issues="$issues tailscale0"
+    if grep -qx tailscaled "$saved/services" && [ -z "$(addresses tailscale0)" ]; then
+        issues="$issues tailscale0"
     fi
     echo "Post-update checks: ${issues:-OK}" > "$base/health"
     logger -t c200-apps "$(cat "$base/health")"
